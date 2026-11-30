@@ -2723,6 +2723,40 @@ async function syncReservationFlowFromGasAck(env, userId, expected, data, fallba
   });
 }
 
+// GAS owns the booking flow. When its ack names a different flow identity
+// than the worker holds (the customer acted on a GAS push before the worker
+// stored the previous ack), adopt GAS's flow instead of rejecting — as long
+// as it is the same booking and not an older version of the stored flow.
+async function adoptReservationFlowFromGasAck(env, userId, ev, gasAck, codeHint = '') {
+  const uid = String(userId || '').trim();
+  if (!uid || !gasAck || gasAck.terminal || !gasAck.flowId || !gasAck.version) return null;
+  if (!isReservationActiveFlowPhase(gasAck.phase)) return null;
+  const code = gasAck.code || String(codeHint || '').trim().toUpperCase();
+  if (!code) return null;
+  const current = await getActiveFlow(env, uid, ev);
+  if (current) {
+    const kind = String(current.kind || current.flowType || '').trim().toLowerCase();
+    if (kind !== 'reservation') return null;
+    if (current.code && String(current.code).trim().toUpperCase() !== code) return null;
+    if (
+      String(current.flowId || '') === gasAck.flowId &&
+      Number(current.version || current.flowVersion || 0) > Number(gasAck.version || 0)
+    ) return null;
+  }
+  return setActiveFlow(env, uid, {
+    flowType: 'reservation',
+    kind: 'reservation',
+    phase: gasAck.phase,
+    code,
+    event: ev,
+    flowId: gasAck.flowId,
+    version: gasAck.version,
+    flowVersion: gasAck.version,
+    ttlSeconds: gasAck.ttlSeconds || getReservationFlowTtlSecondsByPhase(gasAck.phase),
+    ...(gasAck.expiresAt ? { expiresAt: gasAck.expiresAt } : {})
+  });
+}
+
 const COMMAND_INVISIBLE_CHAR_RE = /[\u200B-\u200D\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g;
 
 function normalizeCommandText(text) {
@@ -6447,10 +6481,13 @@ const worker = {
             const buttonVersion = String(data.flowVersion || data.version || '').trim();
             const currentKind = String(currentFlow?.kind || currentFlow?.flowType || '').trim().toLowerCase();
 
-            if (
-              (buttonFlowId || buttonVersion) &&
-              !isSameActiveFlow(currentFlow, { flowId: buttonFlowId, version: buttonVersion })
-            ) {
+            // A button newer than the stored flow happens when the customer taps
+            // a GAS push before the worker stored GAS's ack. GAS owns the flow
+            // and rejects truly stale buttons itself, so forward those that
+            // carry the booking code instead of refusing them here.
+            const buttonFlowMismatch = !!(buttonFlowId || buttonVersion) &&
+              !isSameActiveFlow(currentFlow, { flowId: buttonFlowId, version: buttonVersion });
+            if (buttonFlowMismatch && !codeHint) {
               await errorReplyOrPush(env, replyToken, chatId, 'ปุ่มนี้เป็นขั้นตอนเก่า กรุณาพิมพ์รหัสจองอีกครั้งค่ะ');
               continue;
             }
@@ -6470,7 +6507,7 @@ const worker = {
               continue;
             }
 
-            const expectedFlow = currentFlow;
+            const expectedFlow = buttonFlowMismatch ? null : currentFlow;
             const resumePhase = (act === 'confirm' || act === 'booking_confirm')
               ? 'await_confirm'
               : (act === 'slip_yes' || act === 'slip_no' ? 'confirm_slip' : 'confirm_id');
@@ -6572,6 +6609,19 @@ const worker = {
                     'reservation_postback_stale_sync_push_failed'
                   );
                 }
+                return;
+              }
+
+              if (buttonFlowMismatch) {
+                if (!gasAck) return;
+                if (gasAck.terminal) {
+                  const acceptedOutcomes = new Set(['accepted', 'completed', 'done', 'success', 'succeeded']);
+                  if (act === 'id_yes' && acceptedOutcomes.has(gasAck.outcome) && currentFlow) {
+                    await clearActiveFlowIfCurrent(env, flowUserId, currentFlow);
+                  }
+                  return;
+                }
+                await adoptReservationFlowFromGasAck(env, flowUserId, ev, gasAck, normalizedCode);
                 return;
               }
 
@@ -9604,12 +9654,18 @@ const worker = {
                   const validAck = !!(
                     gasAck && !gasAck.terminal && sameAckIdentity
                   );
-                  const synced = validAck ? await syncReservationFlowFromGasAck(
+                  const synced = (validAck ? await syncReservationFlowFromGasAck(
                     env,
                     imageUserId,
                     canonicalActiveFlow,
                     gasResult.data
-                  ) : null;
+                  ) : null) || await adoptReservationFlowFromGasAck(
+                    env,
+                    imageUserId,
+                    ev,
+                    gasAck,
+                    canonicalActiveFlow.code
+                  );
                   if (!synced && chatId) {
                     await safeLinePushText(
                       env.LINE_ACCESS_TOKEN,

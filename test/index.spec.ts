@@ -3607,6 +3607,97 @@ describe('Worker routes', () => {
 		}
 	});
 
+	it('forwards a booking button newer than the stored flow to GAS and adopts its ack', async () => {
+		const reservationUrl = 'https://example.com/reservation-button-ahead';
+		const userId = 'U-button-ahead';
+		const mockEnv = {
+			...env,
+			LINE_CHANNEL_SECRET: 'line-secret',
+			LINE_ACCESS_TOKEN: 'line-token',
+			CONFIRMBOOKING_URL: reservationUrl,
+			WORKER_SECRET: 'worker-secret',
+			N8N_CHAT_LOG_URL: ''
+		};
+		const stored = await __testables.setActiveFlow(mockEnv, userId, {
+			flowType: 'reservation', kind: 'reservation', phase: 'await_slip', code: '#MM961',
+			flowId: 'flow-961', version: '2',
+			event: { timestamp: Date.now(), webhookEventId: 'evt-961-owner', source: { type: 'user', userId } },
+			scopeType: 'user'
+		}) as Record<string, any>;
+		let gasCalls = 0;
+		const pushed: string[] = [];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+			if (String(input) === reservationUrl) {
+				gasCalls += 1;
+				return new Response(JSON.stringify({
+					ok: true,
+					reservationFlow: { reservationId: '#MM961', flowPhase: 'await_id', flowId: 'flow-961', flowVersion: '4', outcome: 'accepted' }
+				}), { status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			if (String(input).includes('api.line.me')) pushed.push(String(init?.body || ''));
+			return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+		});
+		try {
+			const request = await buildSignedLineRequest([{
+				type: 'postback', replyToken: 'reply-961', webhookEventId: 'evt-961-slip-yes', timestamp: Date.now(),
+				source: { type: 'user', userId },
+				postback: { data: 'act=slip_yes&code=MM961&flowId=flow-961&version=3' }
+			}]);
+			const ctx = createExecutionContext();
+			expect((await worker.fetch(request, mockEnv, ctx)).status).toBe(200);
+			await waitOnExecutionContext(ctx);
+			expect(gasCalls).toBe(1);
+			expect(pushed.join(' ')).not.toContain('ปุ่มนี้เป็นขั้นตอนเก่า');
+			expect(await __testables.getActiveFlow(mockEnv, userId, stored)).toMatchObject({ phase: 'await_id', flowId: 'flow-961', version: '4' });
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('adopts the GAS flow when a reservation image ack names a newer flow id', async () => {
+		const reservationUrl = 'https://example.com/reservation-image-newer-flow';
+		const userId = 'U-image-newer-flow';
+		const mockEnv = {
+			...env,
+			LINE_CHANNEL_SECRET: 'line-secret',
+			LINE_ACCESS_TOKEN: 'line-token',
+			CONFIRMBOOKING_URL: reservationUrl,
+			WORKER_SECRET: 'worker-secret',
+			N8N_CHAT_LOG_URL: ''
+		};
+		const stored = await __testables.setActiveFlow(mockEnv, userId, {
+			flowType: 'reservation', kind: 'reservation', phase: 'await_slip', code: '#MM962',
+			flowId: 'flow-962-old', version: '1',
+			event: { timestamp: Date.now(), webhookEventId: 'evt-962-owner', source: { type: 'user', userId } },
+			scopeType: 'user'
+		}) as Record<string, any>;
+		const pushed: string[] = [];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+			if (String(input) === reservationUrl) {
+				return new Response(JSON.stringify({
+					ok: true,
+					reservationFlow: { reservationId: '#MM962', flowPhase: 'confirm_slip', flowId: 'flow-962-new', flowVersion: '3' }
+				}), { status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			if (String(input).includes('api.line.me')) pushed.push(String(init?.body || ''));
+			return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+		});
+		try {
+			const request = await buildSignedLineRequest([{
+				type: 'message', replyToken: 'reply-962', webhookEventId: 'evt-962-image', timestamp: Date.now(),
+				source: { type: 'user', userId },
+				message: { type: 'image', id: 'img-962' }
+			}]);
+			const ctx = createExecutionContext();
+			expect((await worker.fetch(request, mockEnv, ctx)).status).toBe(200);
+			await waitOnExecutionContext(ctx);
+			expect(pushed.join(' ')).not.toContain('ระบบยังไม่ยืนยันขั้นตอน');
+			expect(await __testables.getActiveFlow(mockEnv, userId, stored)).toMatchObject({ phase: 'confirm_slip', flowId: 'flow-962-new', version: '3' });
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
 	it('CAS-clears the exact booking owner when GAS explicitly returns clearActiveFlow', async () => {
 		const reservationUrl = 'https://example.com/reservation-expired-clear';
 		const userId = 'U-expired-clear';
