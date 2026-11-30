@@ -24,7 +24,6 @@
     "CONFIRMBOOKING_URL": "https://script.google.com/macros/s/AKfycbz0siZODFiiN_0_wp2e_TiR4dFIrjcr8-mtNFsq3ps42zEkZ5r8ciGqPTaTp6iAAos0PQ/exec",
     "N8N_FRIDGE_WEBHOOK_URL": "https://n8n.srv1112305.hstgr.cloud/webhook/rent-fridge",
     "N8N_FRIDGE_RECEIVED_WEBHOOK": "https://n8n.srv1112305.hstgr.cloud/webhook/N8N_FRIDGE_RECEIVED_WEBHOOK",
-    "N8N_FRIDGE_LINK_URL": "https://n8n.srv1112305.hstgr.cloud/webhook/rent-fridge",
     "N8N_PARKING_WEBHOOK_URL": "https://n8n.srv1112305.hstgr.cloud/webhook/rent-parking",
     "N8N_CAR_LOOKUP_URL": "https://n8n.srv1112305.hstgr.cloud/webhook/car-lookup",
     "N8N_CAR_STICKER_URL": "https://n8n.srv1112305.hstgr.cloud/webhook/car-sticker",

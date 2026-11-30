@@ -28,6 +28,48 @@ async function buildSignedLineRequest(events: Array<Record<string, any>>, secret
 	});
 }
 
+describe('Room transfer command', () => {
+	it('runs the A999 practice command from the staff group and replies once', async () => {
+		const groupId = 'C355d5b5c8a01d88bf61296b4e10f1575';
+		const roomTransferUrl = 'https://example.com/room-transfer';
+		const request = await buildSignedLineRequest([{
+			type: 'message',
+			timestamp: Date.now(),
+			webhookEventId: 'room-transfer-practice',
+			replyToken: 'room-transfer-reply',
+			source: { type: 'group', groupId, userId: 'Ustaff' },
+			message: { type: 'text', id: 'practice-message', text: 'ย้ายห้อง A999 B999 4/12' }
+		}]);
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+			Response.json(input === roomTransferUrl ? { ok: true, practice: true } : { ok: true })
+		);
+		try {
+			const ctx = createExecutionContext();
+			const result = await worker.fetch(request, {
+				...env,
+				LINE_ACCESS_TOKEN: 'line-token',
+				LINE_CHANNEL_SECRET: 'line-secret',
+				ROOM_TRANSFER_KEY: 'room-transfer-test-key',
+				STAFF_LINE_USER_IDS: 'Ustaff',
+				ROOM_TRANSFER_URL: roomTransferUrl
+			}, ctx);
+			await waitOnExecutionContext(ctx);
+			expect(result.status).toBe(200);
+			const transfers = fetchMock.mock.calls.filter(([url]) => url === roomTransferUrl);
+			expect(transfers).toHaveLength(1);
+			expect(JSON.parse(String(transfers[0][1]?.body))).toMatchObject({
+				action: 'room_transfer', from: 'A999', to: 'B999', date: expect.stringMatching(/^\d{4}-12-04$/)
+			});
+			const lineCalls = fetchMock.mock.calls.filter(([url]) => /api\.line\.me\/v2\/bot\/message/.test(String(url)));
+			expect(lineCalls).toHaveLength(1);
+			expect(JSON.parse(String(lineCalls[0][1]?.body)).messages[0].text).toContain('ห้องฝึก A999 → B999');
+			expect(fetchMock.mock.calls.some(([url]) => String(url).includes('moveout-calendar'))).toBe(false);
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+});
+
 describe('Worker routes', () => {
 	it('returns OK for non-POST requests outside known GET routes', async () => {
 		const request = new Request<unknown, IncomingRequestCfProperties>('http://example.com/message');

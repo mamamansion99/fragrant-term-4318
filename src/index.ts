@@ -1438,6 +1438,87 @@ function isoDateBangkok(date = new Date()) {
   return new Date(date.getTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+const ROOM_TRANSFER_PREFIX = /^ย้ายห้อง(?:\s|$)/;
+const DEFAULT_ROOM_TRANSFER_URL = 'https://script.google.com/macros/s/AKfycbx0AOgMJkZyJc1pm60S9TeLVIKDSUjU1DiR1XUTr8WouT3kO5OTtHIBIdpKsB4qTuKO/exec';
+const ROOM_TRANSFER_USAGE = 'พิมพ์ ย้ายห้อง <ห้องเดิม> <ห้องใหม่> <วัน/เดือน> เช่น ย้ายห้อง A999 B999 4/12 สำหรับฝึก';
+
+function parseRoomTransferCommand(text, now = new Date()) {
+  const match = /^ย้ายห้อง\s+(\S+)\s+(\S+)\s+(\d{1,2})\/(\d{1,2})$/.exec(text);
+  if (!match) return null;
+  const from = parseRoomToken(match[1].replace('-', ''));
+  const to = parseRoomToken(match[2].replace('-', ''));
+  if (!from || !to || from === to) return null;
+  const today = isoDateBangkok(now);
+  const monthDay = `${match[4].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const thisYear = Number(today.slice(0, 4));
+  const year = monthDay < today.slice(5) ? thisYear + 1 : thisYear;
+  const date = `${year}-${monthDay}`;
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return null;
+  return { from, to, date };
+}
+
+async function handleRoomTransferCommand(env, event, replyToken, chatId, text) {
+  if (event?.source?.type !== 'group' || !isCheckinStaffChat(chatId)) return;
+  const userId = event.source.userId;
+  let reply = 'คำสั่งย้ายห้องใช้ได้เฉพาะเจ้าหน้าที่';
+  if (chatLogStaffIds(env).has(userId) || Object.prototype.hasOwnProperty.call(CHECKIN_STAFF_THAI_NAMES, userId)) {
+    const command = parseRoomTransferCommand(text);
+    reply = command ? await scheduleRoomTransfer(env, command) : ROOM_TRANSFER_USAGE;
+  }
+  await replyOrPushText(env, replyToken, chatId, reply, 'room_transfer_reply_failed');
+}
+
+async function scheduleRoomTransfer(env, command) {
+  const { from, to, date } = command;
+  const key = String(env.ROOM_TRANSFER_KEY || '').trim();
+  if (!key) return 'ระบบย้ายห้องยังตั้งค่าไม่ครบ';
+
+  let result;
+  try {
+    const response = await fetch(env.ROOM_TRANSFER_URL || DEFAULT_ROOM_TRANSFER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'room_transfer', key, ...command }),
+      signal: AbortSignal.timeout(26000)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    result = await response.json();
+  } catch (err) {
+    console.error('room_transfer_request_failed', String(err));
+    return 'ระบบยังยืนยันผลการย้ายห้องไม่ได้ ลองพิมพ์คำสั่งเดิมอีกครั้งได้ ระบบจะใช้ใบจองเดิมถ้าบันทึกไปแล้ว';
+  }
+
+  if (!result?.ok) {
+    const errors = {
+      invalid_transfer: ROOM_TRANSFER_USAGE,
+      practice_rooms: 'สำหรับฝึกให้ใช้ A999 → B999 เท่านั้น',
+      room_not_found: `ไม่พบห้อง ${to}`,
+      active_lease_missing: `ไม่พบสัญญาปัจจุบันของห้อง ${from}`,
+      line_user_missing: `ห้อง ${from} ยังไม่มีบัญชี LINE ผู้เช่าสำหรับเช็กอิน`,
+      room_occupied: `ห้อง ${to} ยังมีผู้เช่าในวันย้าย`,
+      room_not_ready: `ห้อง ${to} พร้อมเข้า ${formatThaiDateFromIso(result?.detail)}`,
+      reservation_conflict: `มีใบจองที่ชนกับรายการนี้ ${result?.detail || ''}`.trim(),
+      room_locked: `ห้อง ${to} ถูกล็อกอยู่ (${result?.detail || ''})`
+    };
+    if (Object.prototype.hasOwnProperty.call(errors, result?.error)) return errors[result.error];
+    console.error('room_transfer_failed', result?.error);
+    return 'ระบบยังบันทึกการย้ายห้องไม่สำเร็จ ลองพิมพ์คำสั่งเดิมอีกครั้ง';
+  }
+
+  const heading = `${from} → ${to} วันที่ ${formatThaiDateFromIso(date)} เวลา 13:00`;
+  if (result.practice) return `🧪 ห้องฝึก ${heading}\nจำลองสร้างใบจอง ล็อกห้องใหม่ และลงวันย้ายออกผ่านแล้ว ไม่มีการบันทึกจริง`;
+  const calendar = await notifyN8nMoveOutCalendar(env, { roomId: from, date, byName: 'MM เจ้าหน้าที่' });
+  return [
+    `ย้ายห้อง ${heading}`,
+    `ใบจอง ${result.reservationId} · ล็อกห้องใหม่และลงวันย้ายออกแล้ว`,
+    calendar ? 'ลงปฏิทินแล้ว' : 'ยังลงปฏิทินไม่ได้ พิมพ์คำสั่งเดิมซ้ำเพื่อลองอีกครั้ง',
+    `วันย้าย เจ้าหน้าที่พิมพ์ co ${from} no แล้วตรวจห้องและเก็บของคืน`,
+    `ผู้เช่าพิมพ์ เช็คอินห้อง ${to} จาก LINE ตัวเอง`,
+    'คิดยอดตามคู่มือ https://maid-webapp-umber.vercel.app/#/guide/room-transfer'
+  ].join('\n');
+}
+
 function formatThaiDateFromIso(iso) {
   const [y, m, d] = String(iso || '').split('-').map(Number);
   if (!y || !m || !d) return String(iso || '');
@@ -7896,6 +7977,11 @@ const worker = {
           const stateKey = getStateKey(ev);
           const userId = ev?.source?.userId || '';
           tagEventLog(classifyTextCommand(textIn, { isOwnerGroup: isOwnerGroupChat(env, chatId) })?.kind || 'text');
+          if (ROOM_TRANSFER_PREFIX.test(textIn) && isCheckinStaffChat(chatId)) {
+            tagEventLog('room_transfer');
+            await handleRoomTransferCommand(env, ev, replyToken, chatId, textIn);
+            continue;
+          }
           // before the urgent-repair check: "น้ำท่วมซอย" is a report here, not a repair
           const floodCommand = isFloodGroupChat(env, chatId) ? parseFloodCommand(textIn) : null;
           if (floodCommand) {
