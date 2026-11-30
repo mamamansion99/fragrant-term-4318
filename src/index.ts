@@ -13964,6 +13964,9 @@ function flushEventLog(env, ctx, log) {
   ctx.waitUntil(
     recordInboxEvent(env, { ...payload, quotedMessageId, quoteToken }).catch((err) => console.error('inbox_inbound_failed', err))
   );
+  if (log.sourceType === 'user' && log.messageType === 'image' && log.messageId) {
+    ctx.waitUntil(keepLineImage(env, log.messageId).catch((err) => console.error('line_image_keep_failed', err)));
+  }
 }
 
 /* -------------------------------------------------------
@@ -14471,6 +14474,37 @@ async function repairMediaUrl(env, origin, messageId, kind) {
   return `${origin}/media/line/${encodeURIComponent(messageId)}?k=${kind}&s=${sig}`;
 }
 
+// LINE deletes message content after a while, so slips and photos in Mama Inbox
+// went blank (Kaopan 2026-11-30, B209 deposit slip from October). Keep a copy in
+// KV the first time we fetch it; images are also fetched when they arrive.
+const LINE_MEDIA_KV_MAX = 20 * 1024 * 1024;
+
+async function lineMediaBytes(env, messageId, kind) {
+  const key = `line-media:${messageId}:${kind}`;
+  if (env.KV) {
+    const hit = await env.KV.getWithMetadata(key, 'arrayBuffer').catch(() => null);
+    if (hit?.value) return { ok: true, bytes: hit.value, type: hit.metadata?.type || 'image/jpeg' };
+  }
+  const upstream = await fetch(
+    `https://api-data.line.me/v2/bot/message/${messageId}/content${kind === 'preview' ? '/preview' : ''}`,
+    { headers: { Authorization: `Bearer ${env.LINE_ACCESS_TOKEN}` } }
+  );
+  if (!upstream.ok) return { ok: false, status: upstream.status };
+  const bytes = await upstream.arrayBuffer();
+  const type = upstream.headers.get('content-type') || 'application/octet-stream';
+  if (env.KV && bytes.byteLength > 0 && bytes.byteLength <= LINE_MEDIA_KV_MAX) {
+    await env.KV.put(key, bytes, { metadata: { type } }).catch((err) => console.error('line_media_cache_failed', { messageId, kind, error: String(err?.message || err) }));
+  }
+  return { ok: true, bytes, type };
+}
+
+// Called for every image a user sends, so the copy exists before LINE drops it.
+async function keepLineImage(env, messageId) {
+  if (!/^\d{5,25}$/.test(String(messageId || ''))) return;
+  await lineMediaBytes(env, messageId, 'preview');
+  await lineMediaBytes(env, messageId, 'content');
+}
+
 // GET /media/line/<messageId>?k=content|preview&s=<sig>
 async function serveSignedLineMedia(request, env, url) {
   const messageId = decodeURIComponent(url.pathname.slice('/media/line/'.length));
@@ -14478,15 +14512,12 @@ async function serveSignedLineMedia(request, env, url) {
   if (!/^\d{5,25}$/.test(messageId)) return new Response('Not found', { status: 404 });
   const expected = await signRepairMedia(env, messageId, kind);
   if (url.searchParams.get('s') !== expected) return new Response('Forbidden', { status: 403 });
-  const upstream = await fetch(
-    `https://api-data.line.me/v2/bot/message/${messageId}/content${kind === 'preview' ? '/preview' : ''}`,
-    { headers: { Authorization: `Bearer ${env.LINE_ACCESS_TOKEN}` } }
-  );
-  if (!upstream.ok) return new Response('Gone', { status: upstream.status === 404 ? 410 : 502 });
-  return new Response(request.method === 'HEAD' ? null : upstream.body, {
+  const got = await lineMediaBytes(env, messageId, kind);
+  if (!got.ok) return new Response('Gone', { status: got.status === 404 ? 410 : 502 });
+  return new Response(request.method === 'HEAD' ? null : got.bytes, {
     status: 200,
     headers: {
-      'content-type': upstream.headers.get('content-type') || 'application/octet-stream',
+      'content-type': got.type,
       'cache-control': 'private, max-age=86400'
     }
   });
