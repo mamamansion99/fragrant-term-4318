@@ -74,6 +74,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .fact{font-size:14px;padding:3px 10px;border-radius:999px;background:var(--surface);border:1px solid var(--line)}
 .fact.miss{color:var(--mute);border-style:dashed}
 .msgs{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:6px;background:var(--ground)}
+.msgwrap{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.newpill{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);border:0;border-radius:999px;padding:7px 14px;background:var(--human,#2f9e5b);color:#fff;font:inherit;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+.olderload{text-align:center;font-size:12px;color:var(--muted,#888);padding:4px 0}
 .day{align-self:center;font-size:13px;color:var(--mute);background:var(--surface);padding:2px 10px;border-radius:999px;margin:4px 0}
 .b{max-width:80%;padding:9px 13px;border-radius:18px;white-space:pre-wrap;word-break:break-word;font-size:16.5px;line-height:1.5}
 .b .w{display:block;font-size:12.5px;font-weight:600;color:var(--mute);margin-bottom:1px}
@@ -218,7 +221,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
     </div>
     <div class="closed" id="closedbar" hidden><span id="closedtxt"></span><button id="reopen">เปิดแชทอีกครั้ง</button></div>
     <div class="facts" id="facts" hidden></div>
-    <div class="msgs" id="msgs"></div>
+    <div class="msgwrap"><div class="msgs" id="msgs"></div><button class="newpill" id="newpill" hidden>ข้อความใหม่ ↓</button></div>
     <div class="hold"><div class="st" id="hst"></div><button id="hbtn"></button></div>
     <div id="sugg"></div>
         <div class="replybar" id="replybar" hidden><span id="replytxt"></span><button id="replyx" aria-label="ยกเลิกการตอบกลับ">✕</button></div>
@@ -263,6 +266,10 @@ const qs = new URLSearchParams(location.search);
 try { if (qs.get('t')) { localStorage.setItem('inboxToken', qs.get('t')); history.replaceState(null, '', location.pathname); } } catch (_) {}
 let token = ''; try { token = localStorage.getItem('inboxToken') || ''; } catch (_) {}
 let filter = 'waiting', current = null, lastSig = '', thread = null, myName = '';
+// Every message seen in the open chat: the server returns the latest 60, and
+// older pages are fetched as the user scrolls up. Kept across polls so the
+// history the user scrolled to does not vanish on the next refresh.
+let seen = new Map(), olderMore = false, loadingOlder = false, deferred = null;
 const COLORS = ['#2f9e5b','#d9822b','#7a5af5','#d64f7a','#2a8fbd','#8a6d3b'];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -548,6 +555,7 @@ function renderThread(d) {
   const box = $('msgs'), fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
   const stick = stickToBottom || !box.dataset.ready || fromBottom < 80;
   stickToBottom = false;
+  if (html && olderMore) html = '<div class="olderload">เลื่อนขึ้นเพื่อดูข้อความก่อนหน้า…</div>' + html;
   box.innerHTML = html || (pending.length ? '' : '<div class="empty">ยังไม่มีข้อความ</div>');
   pending.forEach((row) => { box.append(row); row.classList.add('placed'); });
   box.dataset.ready = '1';
@@ -578,33 +586,79 @@ function renderThread(d) {
 // and pushes the conversation down, which looked like the chat jumping up.
 // Keep the same distance from the bottom (the latest message, when the user
 // was there) until the images have settled.
-let stickToBottom = false, settleObserver = null;
+let stickToBottom = false, settleObserver = null, holdGen = 0;
 function holdPosition(box, stick, fromBottom) {
-  const apply = () => { box.scrollTop = stick ? box.scrollHeight : Math.max(0, box.scrollHeight - box.clientHeight - fromBottom); };
+  // Each render starts a new hold; an older one (or a hold the user has
+  // scrolled away from) must never move the chat again. Lazy images further
+  // up load while the user scrolls up, and their load events used to throw
+  // the chat back to the bottom.
+  const gen = ++holdGen;
+  let live = true;
+  const apply = () => { if (live && gen === holdGen) box.scrollTop = stick ? box.scrollHeight : Math.max(0, box.scrollHeight - box.clientHeight - fromBottom); };
+  const stop = () => { live = false; if (settleObserver) { settleObserver.disconnect(); settleObserver = null; } };
   apply();
   box.querySelectorAll('img').forEach((img) => { if (!img.complete) img.addEventListener('load', apply, { once: true }); });
   if (settleObserver) settleObserver.disconnect();
   if (window.ResizeObserver) {
     settleObserver = new ResizeObserver(apply);
     [...box.children].forEach((el) => settleObserver.observe(el));
-    const stop = () => { if (settleObserver) { settleObserver.disconnect(); settleObserver = null; } };
-    setTimeout(stop, 2000);
-    // Never fight the user's own scrolling.
-    box.addEventListener('wheel', stop, { once: true, passive: true });
-    box.addEventListener('touchstart', stop, { once: true, passive: true });
   }
+  setTimeout(stop, 2000);
+  // Never fight the user's own scrolling.
+  box.addEventListener('wheel', stop, { once: true, passive: true });
+  box.addEventListener('touchstart', stop, { once: true, passive: true });
   // The composer and AI card below can change height after this render too.
   requestAnimationFrame(apply);
 }
-async function loadThread() {
+function mergeSeen(list) { list.forEach((m) => seen.set(m.id, m)); return [...seen.values()].sort((a, b) => a.at - b.at || a.id - b.id); }
+function nearBottom(box, px) { return box.scrollHeight - box.scrollTop - box.clientHeight < px; }
+async function loadThread(fromTick) {
   if (!current) return;
-  const d = await api('/inbox/api/messages?u=' + current);
+  const u = current;
+  const d = await api('/inbox/api/messages?u=' + u);
+  if (u !== current) return;
+  if (!seen.size) olderMore = !!d.more;
+  d.messages = mergeSeen(d.messages);
   const c = d.contact || {};
   const sig = d.messages.length + ':' + (d.messages.at(-1) || {}).id + ':' + c.humanUntil + ':' + (d.draft || {}).id + ':' + c.type + ':' + c.room + ':' + c.tenant + ':' + c.status;
-  if (sig !== lastSig) { lastSig = sig; renderThread(d); }
+  if (sig === lastSig) return;
+  // A poll while the user reads further up waits until they come back down,
+  // so the chat never moves under their finger.
+  const box = $('msgs');
+  if (fromTick && box.dataset.ready && !nearBottom(box, 150)) { deferred = { d, sig }; $('newpill').hidden = false; return; }
+  deferred = null; $('newpill').hidden = true;
+  lastSig = sig; renderThread(d);
 }
+function showDeferred(stick) {
+  if (!deferred) return;
+  const { d, sig } = deferred; deferred = null; $('newpill').hidden = true;
+  lastSig = sig; if (stick) stickToBottom = true; renderThread(d);
+}
+async function loadOlder() {
+  if (!current || !olderMore || loadingOlder || !thread || !seen.size) return;
+  loadingOlder = true;
+  const u = current, oldest = Math.min(...[...seen.values()].map((m) => m.at));
+  try {
+    const d = await api('/inbox/api/messages?u=' + u + '&before=' + (oldest + 1));
+    if (u !== current) return;
+    const before = seen.size;
+    const all = mergeSeen(d.messages);
+    olderMore = !!d.more && seen.size > before;
+    if (seen.size === before) return;
+    const base = deferred ? deferred.d : thread;
+    const next = { ...base, messages: all };
+    if (deferred) deferred.d = next;
+    else { lastSig = ''; renderThread(next); }
+  } catch (_) {} finally { loadingOlder = false; }
+}
+$('msgs').addEventListener('scroll', () => {
+  const box = $('msgs');
+  if (box.scrollTop < 400) loadOlder();
+  if (deferred && nearBottom(box, 80)) showDeferred(false);
+}, { passive: true });
+$('newpill').onclick = () => showDeferred(true);
 function openThread(u) {
-  setReply(null); $('stkpanel').hidden = true; quickFor = null; pending = []; current = u; lastSig = ''; $('msgs').dataset.ready = ''; $('msgs').innerHTML = ''; $('sugg').innerHTML = '';
+  setReply(null); $('stkpanel').hidden = true; quickFor = null; pending = []; current = u; lastSig = ''; seen = new Map(); olderMore = false; loadingOlder = false; deferred = null; $('newpill').hidden = true; $('msgs').dataset.ready = ''; $('msgs').innerHTML = ''; $('sugg').innerHTML = '';
   $('phone').classList.add('open'); history.pushState({ u }, '', '#' + u); loadThread();
 }
 // Swipe right on a chat to go back to the list, like iOS: the chat follows the
@@ -881,7 +935,7 @@ $('hbtn').onclick = async () => {
   await api('/inbox/api/hold', { method: 'POST', body: JSON.stringify({ u: current, on }) });
   toast(on ? 'AI หยุดตอบแชทนี้ 24 ชม.' : 'ให้ AI ตอบต่อแล้ว'); lastSig = ''; loadThread();
 };
-function tick() { (current ? loadThread() : loadList()).catch(() => {}); }
+function tick() { (current ? loadThread(true) : loadList()).catch(() => {}); }
 // Login. On iPhone a home-screen app does not share storage with Safari, so
 // it signs in on its own: "เข้าสู่ระบบด้วย LINE" sends a random state through
 // LINE Login and the app polls for the token, wherever LINE finished the login.
@@ -930,12 +984,17 @@ function pollLogin(s) {
 (function fitKeyboard() {
   const vv = window.visualViewport, ph = $('phone');
   if (!vv) return;
-  let full = vv.height;
+  let full = vv.height, lastFit = '';
   const typing = () => { const a = document.activeElement; return !!a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'file')); };
   const fit = () => {
     const box = $('msgs'), fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
     if (!typing()) full = Math.max(vv.height, window.innerHeight * 0.6);
     const kb = typing() && vv.height < full - 120;
+    // iOS fires viewport scroll/resize events while the chat is being
+    // scrolled; setting scrollTop then stops the swipe and snaps it back.
+    const key = kb ? 'kb:' + Math.round(vv.height) + ':' + Math.round(vv.offsetTop) : 'full';
+    if (key === lastFit) return;
+    lastFit = key;
     ph.classList.toggle('kb', kb);
     ph.style.height = kb ? Math.round(vv.height) + 'px' : '';
     ph.style.transform = kb && vv.offsetTop ? 'translateY(' + Math.round(vv.offsetTop) + 'px)' : '';
