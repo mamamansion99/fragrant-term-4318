@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { CheckinWeb, checkinCall, checkinWebRequest, PRACTICE_TENANT } from './checkin-web';
+import { CheckinWeb, checkinCall, checkinWebRequest, isCheckinWebRoom, PRACTICE_TENANT } from './checkin-web';
 export { CheckinWeb };
 import { PARKING_GUIDE_HTML } from './parking-guide-page';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1032,16 +1032,34 @@ async function clearUserWorkflowStatesForCheckin(env, event) {
   return clearUserWorkflowStatesForEvent(env, event, 'checkin');
 }
 
+function hasRealCheckinWebRooms(env) {
+  return String(env.CHECKIN_WEB_ROOMS ?? 'A999').split(',').some((room) => room.trim() === '*' || (room.trim() && room.trim().toUpperCase() !== 'A999'));
+}
+
 async function startCheckinFlow(env, ctx, event, replyToken, text, roomId, activeFlowExpected = null) {
   const userId = String(event?.source?.userId || '').trim();
   const chatId = getChatId(event);
-  if (env.CHECKIN_WEB && roomId === 'A999' && chatId === PRACTICE_TENANT) {
+  const webRoom = env.CHECKIN_WEB && isCheckinWebRoom(env, roomId) && (roomId !== 'A999' || chatId === PRACTICE_TENANT);
+  if (webRoom) {
+    const practice = roomId === 'A999';
+    const notice = practice
+      ? 'วันเข้าอยู่ 19 ธ.ค. 69\nวันเริ่มคิดค่าเช่า 15 ธ.ค. 69\nคิดค่าเช่า 15–31 ธ.ค. รวม 17 วัน (ข้อมูลห้องฝึก)'
+      : await Promise.race([
+          readCheckinRentNotice(env, roomId, userId),
+          new Promise<string>((resolve) => setTimeout(() => resolve('⚠️ กรุณาตรวจวันเข้าอยู่และวันเริ่มคิดค่าเช่าจากประวัติการจองก่อนทำใบคำนวณ'), 8000))
+        ]);
     const result = await checkinCall(env, 'start', {
+      room: roomId,
+      chatId,
+      userId,
       receivedAt: new Date(event.timestamp || Date.now()).toISOString(),
-      restart: parseCheckinRestartCommand(text) === 'A999',
-      notice: 'วันเข้าอยู่ 19 ธ.ค. 69\nวันเริ่มคิดค่าเช่า 15 ธ.ค. 69\nคิดค่าเช่า 15–31 ธ.ค. รวม 17 วัน (ข้อมูลห้องฝึก)',
-    });
-    const message = result.ok ? 'ห้องฝึก A999 · กรุณารอเจ้าหน้าที่ทำใบคำนวณก่อนชำระเงินค่ะ' : 'เปิดเช็กอินไม่สำเร็จ กรุณาลองอีกครั้งค่ะ';
+      restart: parseCheckinRestartCommand(text) === roomId,
+      notice,
+    }).catch((err) => { console.error('checkin_web_start_failed', err); return null; });
+    const ok = !!result?.ok;
+    const message = ok
+      ? (practice ? 'ห้องฝึก A999 · ' : '') + 'กรุณารอเจ้าหน้าที่ทำใบคำนวณก่อนชำระเงินค่ะ'
+      : 'เปิดเช็กอินไม่สำเร็จ กรุณาลองอีกครั้งค่ะ';
     await replyOrPushText(env, replyToken, chatId, message, 'checkin_web_start_reply_failed');
     return;
   }
@@ -9780,22 +9798,23 @@ const worker = {
             continue;
           }
 
-          if (chatId === PRACTICE_TENANT && env.CHECKIN_WEB) {
+          if (env.CHECKIN_WEB && (chatId === PRACTICE_TENANT || hasRealCheckinWebRooms(env))) {
             const imageMessageId = String(ev?.message?.id || '');
             const result = await checkinCall(env, 'slip', {
               event: ev,
+              chatId,
               imageMessageId,
               ...(await signedLineImageUrls(env, imageMessageId)),
               receivedAt: new Date().toISOString(),
-            });
-            const outcome = await result.json();
+            }).catch((err) => { console.error('checkin_web_slip_call_failed', err); return null; });
+            const outcome = result ? await result.json().catch(() => ({})) : {};
             if (outcome.captured) {
               await replyOrPushText(env, replyToken, chatId, outcome.expired
                 ? 'หมดเวลาส่งสลิป กรุณาแจ้งเจ้าหน้าที่ตรวจรายการเดิมค่ะ'
                 : 'ได้รับรูปแล้วค่ะ เจ้าหน้าที่ดูสถานะเช็กอินบนเว็บได้', 'checkin_web_slip_reply_failed');
               continue;
             }
-            if (result.status === 502) {
+            if (result?.status === 502) {
               await replyOrPushText(env, replyToken, chatId, 'ยังตรวจสลิปไม่ได้ กรุณาแจ้งเจ้าหน้าที่ค่ะ', 'checkin_web_slip_error');
               continue;
             }

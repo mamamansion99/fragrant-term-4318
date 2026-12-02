@@ -4381,7 +4381,8 @@ describe('signed tenant check-in with a later move-in date', () => {
 			LINE_CHANNEL_SECRET: 'line-secret',
 			WORKER_SECRET: 'worker-test-secret',
 			MM_WEBHOOK_URL: gasUrl,
-			N8N_CHECKIN_FLOW_URL: flowUrl
+			N8N_CHECKIN_FLOW_URL: flowUrl,
+			CHECKIN_WEB_ROOMS: 'A999' // สายการ์ด LINE เดิม
 		};
 		let releaseLookup!: () => void;
 		const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
