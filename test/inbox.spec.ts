@@ -584,3 +584,33 @@ describe('n8n LINE proxy', () => {
 		expect(await mirrored()).toMatchObject([{ user_id: CUSTOMER, log_id: 'n8n:999' }]);
 	});
 });
+
+describe('weekly learning feed', () => {
+	it('pairs what the customer asked with what staff answered, plus the AI draft staff saw', async () => {
+		const { handleInboxRequest } = await import('../src/inbox');
+		const U = 'Uinboxlearn00000000000000000000001';
+		const env2 = { ...e, INBOX_INGEST_SECRET: 's3cret' };
+		const t = Date.now() - 2 * 3600 * 1000;
+		const iso = (ms: number) => new Date(t + ms).toISOString();
+		await recordInboxEvent(e, { ...inbound('สัญญา 3 เดือนได้ไหมครับ', 'learn-1', iso(0)), userId: U });
+		await recordInboxEvent(e, { ...inbound('ราคาเท่าไหร่', 'learn-2', iso(1000)), userId: U });
+		await e.INBOX_DB.prepare('INSERT INTO drafts (user_id, in_log_id, created_at, draft, verdict) VALUES (?1, ?2, ?3, ?4, ?5)')
+			.bind(U, 'learn-2', t + 2000, 'รับเรื่องไว้แล้วครับ', 'HUMAN').run();
+		await recordInboxOutbound(e, { timestamp: iso(60000), userId: U, sourceType: 'user', text: 'ได้ครับ 4,800 รวมส่วนกลาง', logId: 'learn-o1', handler: 'inbox' }, 'staff:KP');
+		await recordInboxOutbound(e, { timestamp: iso(61000), userId: U, sourceType: 'user', text: 'สนใจเข้าวันไหนครับ', logId: 'learn-o2', handler: 'inbox' }, 'staff:KP');
+		await recordInboxEvent(e, { ...inbound('ขอบคุณครับ', 'learn-3', iso(90000)), userId: U });
+		await recordInboxOutbound(e, { timestamp: iso(91000), userId: U, sourceType: 'user', text: 'ยินดีครับ', logId: 'learn-o3', handler: 'quick_keyword' }, 'bot');
+
+		const url = new URL('https://example.com/inbox/api/learn?days=7');
+		expect((await handleInboxRequest(new Request(url), env2, url, {})).status).toBe(401);
+		const res = await handleInboxRequest(new Request(url, { headers: { 'x-inbox-secret': 's3cret' } }), env2, url, {});
+		const body = await res.json() as any;
+		const mine = body.pairs.filter((p: any) => p.question.includes('สัญญา 3 เดือน'));
+		expect(mine).toHaveLength(1);
+		expect(mine[0]).toMatchObject({
+			staff: 'KP', question: 'สัญญา 3 เดือนได้ไหมครับ\nราคาเท่าไหร่', answer: 'ได้ครับ 4,800 รวมส่วนกลาง\nสนใจเข้าวันไหนครับ',
+			aiDraft: 'รับเรื่องไว้แล้วครับ', aiVerdict: 'HUMAN', usedDraft: false
+		});
+		expect(mine[0].userId).toBeUndefined();
+	});
+});

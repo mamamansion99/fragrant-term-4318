@@ -441,11 +441,15 @@ async function listMessages(env, url, deps) {
   const out = [];
   for (const r of rows) {
     let media = '';
-    if (r.kind === 'image' && r.line_message_id) media = await deps.repairMediaUrl(env, origin, r.line_message_id, 'preview');
+    let mediaFull = '';
+    if (r.kind === 'image' && r.line_message_id) {
+      media = await deps.repairMediaUrl(env, origin, r.line_message_id, 'preview');
+      mediaFull = await deps.repairMediaUrl(env, origin, r.line_message_id, 'content');
+    }
     let rich = null;
     if (r.payload) { try { rich = JSON.parse(r.payload); } catch (_) { rich = null; } }
     const quote = r.quoted_id ? await quotedPreview(env, origin, userId, r.quoted_id, deps) : null;
-    out.push({ id: r.id, at: r.ts, dir: r.direction, author: r.author, kind: r.kind, text: r.text, media, rich, quote, canQuote: !!r.quote_token });
+    out.push({ id: r.id, at: r.ts, dir: r.direction, author: r.author, kind: r.kind, text: r.text, media, mediaFull, rich, quote, canQuote: !!r.quote_token });
   }
   const contact = await env.INBOX_DB.prepare('SELECT * FROM contacts WHERE user_id = ?1').bind(userId).first();
   return {
@@ -664,6 +668,62 @@ async function aiContext(env, request, url) {
     // type=TENANT: tenant drafts learn from how staff answer tenants.
     examples: query ? await staffExamples(env, query, userId, url.searchParams.get('type') === 'TENANT' ? 'TENANT' : 'NON_TENANT') : []
   });
+}
+
+// Weekly learning (Kaopan 2026-11-30: "ทุกอาทิตย์ให้มันเรียนรู้สิ่งที่เราตอบ").
+// n8n MM_AI_Weekly_Learn pulls the week's staff answers here: each pair is the
+// customer's text since the last reply from the hotel, the staff reply that
+// followed, and the AI draft staff saw for it (if any), so the summary can say
+// where the AI was wrong. Text only; stickers, cards and photos carry no lesson.
+async function learnPairs(env, request, url) {
+  const secret = String(env.INBOX_INGEST_SECRET || '');
+  if (!secret || request.headers.get('x-inbox-secret') !== secret) return json({ ok: false }, 401);
+  const days = Math.min(Math.max(Number(url.searchParams.get('days') || 7) || 7, 1), 31);
+  const since = Date.now() - days * 24 * 3600 * 1000;
+  const rows = (await env.INBOX_DB.prepare(
+    `SELECT m.user_id, m.ts, m.direction, m.author, m.kind, m.text, c.contact_type, c.room_id
+       FROM messages m LEFT JOIN contacts c ON c.user_id = m.user_id
+      WHERE m.user_id IN (SELECT DISTINCT user_id FROM messages WHERE author LIKE 'staff:%' AND ts >= ?1)
+        AND m.ts >= ?2
+      ORDER BY m.user_id, m.ts, m.id`
+  ).bind(since, since - 3 * 24 * 3600 * 1000).all()).results || [];
+  const pairs = [];
+  let cur = null, asked = [], reply = null;
+  const flush = () => {
+    if (reply && asked.length) pairs.push({ ...reply, question: asked.join('\n').slice(0, 800) });
+    reply = null;
+  };
+  for (const r of rows) {
+    if (!cur || cur !== r.user_id) { flush(); cur = r.user_id; asked = []; }
+    const text = String(r.text || '').trim();
+    if (r.direction === 'IN') {
+      if (reply) { flush(); asked = []; }
+      if (r.kind === 'text' && text) asked.push(text);
+      continue;
+    }
+    const staffName = String(r.author || '').startsWith('staff:') ? String(r.author).slice(6) : '';
+    if (staffName && r.ts >= since && r.kind === 'text' && text) {
+      if (reply) { reply.answer = (reply.answer + '\n' + text).slice(0, 800); continue; }
+      reply = { userId: r.user_id, at: r.ts, staff: staffName, type: r.contact_type || 'NON_TENANT', room: r.room_id || '', answer: text.slice(0, 800) };
+    } else if (reply) {
+      flush(); asked = [];
+    } else if (!staffName) {
+      // A bot/AI reply answered the question already; start over.
+      asked = [];
+    }
+  }
+  flush();
+  for (const p of pairs) {
+    const d = await env.INBOX_DB.prepare(
+      'SELECT draft, verdict, final_text, edited FROM drafts WHERE user_id = ?1 AND created_at <= ?2 AND created_at >= ?3 ORDER BY created_at DESC LIMIT 1'
+    ).bind(p.userId, p.at, p.at - 6 * 3600 * 1000).first();
+    p.aiDraft = d?.draft ? String(d.draft).slice(0, 600) : '';
+    p.aiVerdict = d?.verdict || '';
+    p.usedDraft = !!(d && d.final_text);
+    p.editedDraft = !!(d && d.edited);
+    delete p.userId;
+  }
+  return json({ ok: true, days, since, count: pairs.length, pairs: pairs.slice(-200) });
 }
 
 // n8n posts here: contact facts from MM_LOG (room, tenant) and the live AI's
@@ -973,6 +1033,7 @@ export async function handleInboxRequest(request, env, url, deps) {
   if (!env.INBOX_DB) return json({ ok: false, error: 'no_db' }, 500);
   if (request.method === 'POST' && path === '/inbox/api/ingest') return ingest(env, request);
   if (request.method === 'GET' && path === '/inbox/api/ai-context') return aiContext(env, request, url);
+  if (request.method === 'GET' && path === '/inbox/api/learn') return learnPairs(env, request, url);
 
   const staff = await staffFromRequest(env, request);
   if (!staff) return json({ ok: false, error: 'auth' }, 401);
