@@ -2123,6 +2123,15 @@ describe('Worker routes', () => {
 		expect((__testables.parseCoAdminShortcut('co A101') as Record<string, unknown>).reason).toBe(null);
 		expect((__testables.parseCoAdminShortcut('co A101 waive') as Record<string, unknown>).reason).toBe(null);
 		expect(__testables.parseCoAdminShortcut('co ห้องA101 ย้าย')).toBe(null);
+
+		// `co a101` answers with a card of three kinds; each button names the room and mode.
+		const card = __testables.buildCoModeCard('A101', '') as any;
+		const data = card.contents.footer.contents.map((b: any) => b.action.data);
+		expect(data).toEqual([
+			'act=co_mode&room=A101&mode=refund',
+			'act=co_mode&room=A101&mode=no',
+			'act=co_mode&room=A101&mode=move'
+		]);
 	});
 
 	it('parses the staff move-out notice command', () => {
