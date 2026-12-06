@@ -70,6 +70,51 @@ describe('Room transfer command', () => {
 	});
 });
 
+describe('PAY_RENT slip window', () => {
+	it('accepts one A999 image within 24 hours, including when concurrent images see the same command', async () => {
+		const userId = 'Upayrent-a999';
+		const payRentUrl = 'https://example.com/pay-rent';
+		const now = Date.now();
+		const testEnv = {
+			...env,
+			LINE_CHANNEL_SECRET: 'line-secret',
+			WORKER_SECRET: 'worker-secret',
+			N8N_PAYRENT_URL: payRentUrl
+		};
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+		const send = async (id: string, timestamp: number, text?: string) => {
+			const ctx = createExecutionContext();
+			const request = await buildSignedLineRequest([{
+				type: 'message', timestamp, webhookEventId: id, replyToken: id,
+				source: { type: 'user', userId },
+				message: text ? { type: 'text', id, text } : { type: 'image', id }
+			}]);
+			const response = await worker.fetch(request, testEnv, ctx);
+			await waitOnExecutionContext(ctx);
+			expect(response.status).toBe(200);
+		};
+		const forwarded = () => fetchMock.mock.calls.filter(([url]) => url === payRentUrl);
+
+		try {
+			await send('a999-expired-command', now - 24 * 60 * 60_000, 'ชำระค่าเช่า A999');
+			await send('a999-too-late', now);
+			expect(forwarded()).toHaveLength(0);
+
+			await send('a999-in-window-command', now - 23 * 60 * 60_000, 'ชำระค่าเช่า A999');
+			await Promise.all([send('a999-slip-1', now + 1), send('a999-slip-2', now + 2)]);
+			await send('a999-followup-image', now + 3);
+			expect(forwarded()).toHaveLength(1);
+			expect(JSON.parse(String(forwarded()[0][1]?.body)).userId).toBe(userId);
+
+			await send('a999-new-command', now + 4, 'ชำระค่าเช่า A999');
+			await send('a999-new-slip', now + 5);
+			expect(forwarded()).toHaveLength(2);
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+});
+
 describe('Worker routes', () => {
 	it('returns OK for non-POST requests outside known GET routes', async () => {
 		const request = new Request<unknown, IncomingRequestCfProperties>('http://example.com/message');
