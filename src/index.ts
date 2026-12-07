@@ -1243,17 +1243,6 @@ const RENEWAL_DEPOSIT_APPROVER_CHATS = [
 const CLEANING_TENANT_CONFIRM_ACT = 'CLEANING_TENANT_CONFIRM';
 const CO_ADMIN_OUTCOME_SET = new Set(['no', 'forfeit', 'waive']);
 const CO_MOVE_OUT_REASON_MAX = 200;
-// `co a101` alone no longer starts a checkout: it answers with a card that asks which
-// kind (owner 2026-12-06, after staff typed the refund form for B209, a room move).
-// Typed `co a101 no` still starts straight away for whoever remembers it.
-const CO_MODE_ACT = 'co_mode';
-const CO_MODE_TTL_SECONDS = 30 * 60;
-const CO_MODE_LOCK_TTL_SECONDS = 120;
-const CO_MODE_KEY_PREFIX = 'co_mode:';
-const CO_MODE_LOCK_PREFIX = 'co_mode_lock:';
-// A room move is a checkout that keeps the deposit for the new room. n8n treats it as
-// NO_REFUND; the reason starting with this word is what tells the card to say "ย้ายห้อง".
-const CO_MODE_MOVE_REASON = 'ย้ายห้อง';
 const DEFAULT_N8N_CO_NOTICE_WEBHOOK_URL = 'https://n8n.srv1112305.hstgr.cloud/webhook/co-notice';
 const DEFAULT_N8N_FLOOD_ALERT_URL = 'https://n8n.srv1112305.hstgr.cloud/webhook/flood-alert';
 const DEFAULT_FLOOD_ALERT_GROUP_ID = 'Cdf017804cb8d6f4a8e02c831d700e4b5'; // LINE group "MM API"
@@ -1828,54 +1817,6 @@ function parseCoAdminShortcut(text) {
   }
 
   return null;
-}
-
-function buildCoModeCard(roomId, reason) {
-  const btn = (label, mode, color) => ({
-    type: 'button',
-    style: 'primary',
-    height: 'sm',
-    color,
-    action: {
-      type: 'postback',
-      label,
-      data: `act=${CO_MODE_ACT}&room=${roomId}&mode=${mode}`,
-      displayText: `co ${roomId} · ${label}`
-    }
-  });
-  const hint = (text) => ({ type: 'text', text, size: 'xs', color: '#888888', wrap: true, margin: 'xs' });
-  return {
-    type: 'flex',
-    altText: `เช็คเอาท์ ห้อง ${roomId} — เลือกแบบ`,
-    contents: {
-      type: 'bubble',
-      size: 'mega',
-      body: {
-        type: 'box',
-        layout: 'vertical',
-        spacing: 'sm',
-        contents: [
-          { type: 'text', text: `🚪 เช็คเอาท์ ห้อง ${roomId}`, weight: 'bold', size: 'lg' },
-          { type: 'text', text: 'ห้องนี้ออกแบบไหนคะ? กดเลือก 1 ปุ่ม', size: 'sm', wrap: true },
-          ...(reason ? [{ type: 'text', text: `เหตุผล: ${reason}`, size: 'xs', color: '#666666', wrap: true }] : []),
-          { type: 'separator', margin: 'md' },
-          hint('✅ อยู่ครบสัญญา → คืนเงินประกัน'),
-          hint('⛔ ออกก่อนครบสัญญา → ไม่คืนเงินประกัน'),
-          hint('🔁 ย้ายไปห้องอื่นในหอ → ประกันยกไปห้องใหม่')
-        ]
-      },
-      footer: {
-        type: 'box',
-        layout: 'vertical',
-        spacing: 'sm',
-        contents: [
-          btn('✅ ครบสัญญา คืนประกัน', 'refund', '#2b8a3e'),
-          btn('⛔ ออกก่อน ไม่คืนประกัน', 'no', '#c92a2a'),
-          btn('🔁 ย้ายห้อง', 'move', '#1c7ed6')
-        ]
-      }
-    }
-  };
 }
 
 function isCheckoutStartShortcut(shortcut) {
@@ -6165,50 +6106,6 @@ const worker = {
           continue;
         }
 
-        if (act === CO_MODE_ACT) {
-          const chatId = getChatId(ev);
-          const userId = String(ev?.source?.userId || '').trim();
-          const roomId = String(data.room || '').trim().toUpperCase();
-          const mode = String(data.mode || '').trim();
-          if (!/^[AB]\d{3,4}$/.test(roomId) || !['refund', 'no', 'move'].includes(mode)) {
-            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ไม่ถูกต้อง พิมพ์ co ตามด้วยเลขห้องใหม่อีกครั้งค่ะ', 'co_mode_bad_failed');
-            continue;
-          }
-          // Not refunding a deposit is a money decision: same three people as typed `co a101 no`.
-          if (mode !== 'refund' && !isCoAdminAllowedLineUserId(userId)) {
-            await replyOrPushText(env, replyToken, chatId, 'แบบนี้ใช้ได้เฉพาะพี่ก้อย พี่ยุ และ Ma ค่ะ', 'co_mode_unauthorized_failed');
-            continue;
-          }
-          // Two people tapping the same card, or one person tapping twice, must start one checkout.
-          const lockKey = `${CO_MODE_LOCK_PREFIX}${roomId}`;
-          if (await kvGet(env, lockKey)) {
-            await replyOrPushText(env, replyToken, chatId, `ห้อง ${roomId} กำลังเริ่มเช็คเอาท์อยู่แล้ว รอการ์ดสักครู่ค่ะ`, 'co_mode_locked_failed');
-            continue;
-          }
-          await kvPut(env, lockKey, { mode, userId, at: Date.now() }, CO_MODE_LOCK_TTL_SECONDS);
-          const saved = await kvGet(env, `${CO_MODE_KEY_PREFIX}${roomId}`);
-          const typedReason = String(saved?.reason || '').trim();
-          const roomLower = roomId.toLowerCase();
-          if (mode === 'refund') {
-            await handleCheckoutStart(env, { roomId, text: `co ${roomLower}`, reason: typedReason, event: ev, replyToken });
-          } else {
-            const reason = mode === 'move'
-              ? [CO_MODE_MOVE_REASON, typedReason].filter(Boolean).join(' · ')
-              : typedReason;
-            await dispatchCoAdminShortcut(env, {
-              shortcut: { type: 'co', roomId, outcome: 'no', normalizedCommand: `co ${roomLower} no` },
-              reason,
-              text: `co ${roomLower} no${reason ? ' ' + reason : ''}`,
-              ev,
-              replyToken,
-              chatId,
-              userId
-            });
-          }
-          await kvDel(env, `${CO_MODE_KEY_PREFIX}${roomId}`);
-          continue;
-        }
-
         if (act === CHECKOUT_FORM_OPEN_ACT) {
           const chatId = getChatId(ev);
           const userId = String(ev?.source?.userId || '').trim();
@@ -8716,16 +8613,13 @@ const worker = {
           const coAdminShortcut = parseCoAdminShortcut(textIn);
           if (coAdminShortcut) {
             if (isCheckoutStartShortcut(coAdminShortcut)) {
-              // Ask which kind first; the button press starts the checkout (CO_MODE_ACT).
-              const roomId = coAdminShortcut.roomId;
-              await kvPut(env, `${CO_MODE_KEY_PREFIX}${roomId}`, { reason: coAdminShortcut.reason || '' }, CO_MODE_TTL_SECONDS);
-              await replyOrPushMessages(
-                env,
-                replyToken,
-                chatId,
-                [buildCoModeCard(roomId, coAdminShortcut.reason || '')],
-                'co_mode_card_failed'
-              );
+              await handleCheckoutStart(env, {
+                roomId: coAdminShortcut.roomId,
+                text: textIn,
+                reason: coAdminShortcut.reason,
+                event: ev,
+                replyToken
+              });
               continue;
             }
 
@@ -8741,15 +8635,30 @@ const worker = {
               continue;
             }
 
-            await dispatchCoAdminShortcut(env, {
-              shortcut: coAdminShortcut,
-              reason: coAdminShortcut.reason,
+            const reasonInfo = await resolveMoveOutReason(env, coAdminShortcut.roomId, coAdminShortcut.reason);
+            const payload = {
+              source: 'line_message',
+              intent: 'co_admin_shortcut',
+              shortcutType: coAdminShortcut.type,
+              roomId: coAdminShortcut.roomId,
+              outcome: coAdminShortcut.outcome,
+              reason: reasonInfo.reason,
+              command: coAdminShortcut.normalizedCommand,
               text: textIn,
-              ev,
-              replyToken,
-              chatId,
-              userId
-            });
+              lineUserId: userId || null,
+              chatId: chatId || null,
+              sourceType: ev?.source?.type || null,
+              replyToken: replyToken || null,
+              eventId: ev?.webhookEventId || null,
+              receivedAt: new Date().toISOString()
+            };
+
+            const webhookOk = await notifyN8nCoAdminWebhook(env, payload);
+            const ackText = webhookOk
+              ? [`Command received: ${coAdminShortcut.normalizedCommand}`, moveOutReasonLine(coAdminShortcut.roomId, reasonInfo)].join('\n')
+              : 'Command received, but webhook failed';
+
+            await replyOrPushText(env, replyToken, chatId, ackText, 'co_admin_ack_failed');
             continue;
           }
 
@@ -13430,32 +13339,6 @@ async function callN8nCoNotice(env, payload) {
  * Reason typed inline with `co` wins; otherwise use what staff recorded with
  * `แจ้งออก` since this room's last checkout. A failed lookup never blocks `co`.
  */
-/** Send a co/ready shortcut to n8n CheckOut_Admin and acknowledge in the chat. */
-async function dispatchCoAdminShortcut(env, { shortcut, reason, text, ev, replyToken, chatId, userId }) {
-  const reasonInfo = await resolveMoveOutReason(env, shortcut.roomId, reason);
-  const payload = {
-    source: 'line_message',
-    intent: 'co_admin_shortcut',
-    shortcutType: shortcut.type,
-    roomId: shortcut.roomId,
-    outcome: shortcut.outcome,
-    reason: reasonInfo.reason,
-    command: shortcut.normalizedCommand,
-    text,
-    lineUserId: userId || null,
-    chatId: chatId || null,
-    sourceType: ev?.source?.type || null,
-    replyToken: replyToken || null,
-    eventId: ev?.webhookEventId || null,
-    receivedAt: new Date().toISOString()
-  };
-  const webhookOk = await notifyN8nCoAdminWebhook(env, payload);
-  const ackText = webhookOk
-    ? [`Command received: ${shortcut.normalizedCommand}`, moveOutReasonLine(shortcut.roomId, reasonInfo)].join('\n')
-    : 'Command received, but webhook failed';
-  await replyOrPushText(env, replyToken, chatId, ackText, 'co_admin_ack_failed');
-}
-
 async function resolveMoveOutReason(env, roomId, inlineReason) {
   const inline = String(inlineReason || '').trim();
   if (inline) return { reason: inline, source: 'inline', notedAt: '' };
@@ -15294,7 +15177,6 @@ export const __testables = {
   buildCleaningManagementAckText,
   buildCleaningTenantConfirmFlex,
   parseCoAdminShortcut,
-  buildCoModeCard,
   parseMoveOutNoticeCommand,
   parseMoveOutCalendarCommand,
   parseMoveOutCalendarPostback,
