@@ -277,8 +277,6 @@ const KEY_RENT_FLOW_TTL_SECONDS = 15 * 60;
 const KEY_RENT_START_TAP_GUARD_TTL_SECONDS = 45;
 const KEY_RENT_START_EVENT_TTL_SECONDS = 24 * 60 * 60;
 const KEY_RENT_WAITING_PHOTO_TTL_SECONDS = 10 * 60;
-const PAY_RENT_WINDOW_SECONDS = 24 * 60 * 60;
-const PAY_RENT_WINDOW_MS = PAY_RENT_WINDOW_SECONDS * 1000;
 const PAY_RENT_SLIP_PROMPT = '2️⃣ แนบสลิปในแชท LINE นี้ได้เลยค่ะ\nกดปุ่ม “เลือกรูปสลิป” ด้านล่าง 👇';
 const KEY_RENT_WAITING_PHOTO_KEY_PREFIX = 'keyrent:waiting-photo:';
 const CHECKIN_KEYCARD_WAITING_PHOTO_KEY_PREFIX = 'checkin:keycard:waiting-photo:';
@@ -4820,21 +4818,6 @@ export class ActiveFlowOwner {
         return this.json({ ok: true, ...result });
       }
 
-      if (action === 'claimPayRentSlip') {
-        const commandTs = Number(body?.commandTs);
-        if (!Number.isFinite(commandTs) || commandTs <= 0 || Date.now() - commandTs >= PAY_RENT_WINDOW_MS) {
-          return this.json({ ok: true, claimed: false });
-        }
-        // KV reads and inbox logging can lag. Only one image may claim this command.
-        const claimed = await this.state.storage.transaction(async (txn) => {
-          const lastClaim = Number(await txn.get('payRentSlipClaim') || 0);
-          if (lastClaim >= commandTs) return false;
-          await txn.put('payRentSlipClaim', commandTs);
-          return true;
-        });
-        return this.json({ ok: true, claimed });
-      }
-
       if (action === 'clear') {
         await this.state.storage.delete('flow');
         await this.state.storage.deleteAlarm().catch(() => {});
@@ -7282,7 +7265,7 @@ const worker = {
             // จ่ายในแอปแล้ว → เปิดหน้าต่างรับสลิปค่าเช่าให้เลย เหมือนพิมพ์ "ชำระค่าเช่า"
             const payRentKeyLT = getStateKey(ev) + ':payrent_flow';
             await clearPaymentStatesForEvent(env, ev, [payRentKeyLT]);
-            await kvPut(env, payRentKeyLT, { ts: Number(ev.timestamp) || Date.now(), chatId: chatIdLT, userId: userIdLT }, PAY_RENT_WINDOW_SECONDS);
+            await kvPut(env, payRentKeyLT, { ts: Date.now(), chatId: chatIdLT, userId: userIdLT }, 15 * 60);
             await replyOrPushMessages(env, replyToken, chatIdLT, [payRentSlipPromptMessage()], 'late_reason_reply_failed');
             continue;
           }
@@ -8957,7 +8940,7 @@ const worker = {
           const penaltyReasonNeeded = penaltyActive && !penaltyFlow?.reason;
           const payRentKey = stateKey + ':payrent_flow';
           const payRentFlow = await kvGet(env, payRentKey);
-          const payRentActive = !!(payRentFlow?.ts && Date.now() - payRentFlow.ts < PAY_RENT_WINDOW_MS);
+          const payRentActive = !!(payRentFlow && payRentFlow.ts && (Date.now() - payRentFlow.ts < 15 * 60 * 1000));
 
           const notifyTenantChange = (intent) => {
             const payload = {
@@ -9263,7 +9246,7 @@ const worker = {
             }
 
             await clearPaymentStatesForEvent(env, ev, [payRentKey]);
-            await kvPut(env, payRentKey, { ts: Number(ev.timestamp) || Date.now(), chatId, userId }, PAY_RENT_WINDOW_SECONDS);
+            await kvPut(env, payRentKey, { ts: Date.now(), chatId, userId }, 15 * 60);
 
             await replyOrPushMessages(env, replyToken, chatId, [payRentSlipPromptMessage()], 'pay_rent_start_ack_failed');
             continue;
@@ -10338,35 +10321,47 @@ const worker = {
             continue;
           }
 
-          const payRentKey = stateKey + ':payrent_flow';
-          let payRentFlow = await kvGet(env, payRentKey);
-          if (!payRentFlow && ev?.source?.type === 'user') {
-            const recovered = await payRentCommandInWindow(env, imageUserId, PAY_RENT_WINDOW_MS).catch(() => null);
+          let payRentFlow = await kvGet(env, stateKey + ':payrent_flow');
+          if (!payRentFlow && m.type === 'image' && String(ev?.source?.type || '') === 'user') {
+            const recovered = await payRentCommandInWindow(env, String(ev?.source?.userId || ''), 15 * 60 * 1000).catch(() => null);
             if (recovered) {
-              payRentFlow = { ts: recovered.ts, chatId, userId: imageUserId };
-              console.log('payrent_flow_recovered_from_log', { userId: imageUserId, cmdTs: recovered.ts });
+              payRentFlow = { ts: recovered.ts, chatId, userId: String(ev?.source?.userId || '') };
+              console.log('payrent_flow_recovered_from_log', { userId: payRentFlow.userId, cmdTs: recovered.ts });
             }
           }
+          const payRentActive = !!(
+            payRentFlow &&
+            payRentFlow.ts &&
+            (Date.now() - payRentFlow.ts < 15 * 60 * 1000)
+          ); // 15 min window
 
-          if (payRentFlow?.ts && Date.now() - payRentFlow.ts < PAY_RENT_WINDOW_MS) {
-            const rentUrl = getN8nPayRentUrl(env);
-            if (!rentUrl) {
-              console.warn('payrent image: missing N8N_PAYRENT_URL');
-              continue;
-            }
-            const ownerKey = buildActiveFlowOwnerKey(imageUserId, ev);
-            const claim = await callActiveFlowOwner(env, ownerKey, 'claimPayRentSlip', { commandTs: payRentFlow.ts });
-            if (claim?.claimed || claim === null) {
-              await kvDel(env, payRentKey);
+          if (payRentActive) {
+            if (m.type === 'image') {
+              // When slip arrives, forward to n8n payrent with context
               tagEventLog('image:pay_rent');
-              ctx.waitUntil(forwardToSpecificGas(env, rentUrl, {
-                events: [ev],
-                roomId: payRentFlow.roomId || payRentFlow.room || payRentFlow.roomHint || 'UNKNOWN',
-                userId: imageUserId,
-                chatId
-              }));
-              continue;
+              const rentUrl = getN8nPayRentUrl(env);
+              if (rentUrl) {
+                const payload = {
+                  events: [ev],
+                  roomId: payRentFlow?.roomId || payRentFlow?.room || payRentFlow?.roomHint || 'UNKNOWN',
+                  userId: ev?.source?.userId || '',
+                  chatId
+                };
+                ctx.waitUntil(forwardToSpecificGas(env, rentUrl, payload));
+              } else {
+                console.warn('payrent image: missing N8N_PAYRENT_URL');
+              }
+              ctx.waitUntil(kvDel(env, stateKey + ':payrent_flow'));
+            } else {
+              const reminder = 'โปรดส่งสลิปได้เลยค่ะ';
+              if (replyToken) {
+                await lineReply(env.LINE_ACCESS_TOKEN, replyToken, [{ type: 'text', text: reminder }]).catch(console.error);
+              } else if (chatId) {
+                ctx.waitUntil(linePushText(env.LINE_ACCESS_TOKEN, chatId, reminder).catch(console.error));
+              }
+              ctx.waitUntil(kvPut(env, payRentKey, { ...payRentFlow, ts: Date.now(), chatId, userId }));
             }
+            continue;
           }
 
           // No legacy handler claimed the image. A canonical command in a
