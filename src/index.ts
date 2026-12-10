@@ -3160,7 +3160,11 @@ function isGuestNightParkingText(text) {
   if (!raw || /^\s*บริการ\s*ที่จอดรถ\s*$/i.test(raw)) return false;
   if (!PARKING_KEYWORD_RE.test(raw) && !/(เอารถ|นำรถ|รถมา)/.test(raw)) return false;
   if (/(มอไซ|มอเตอร์ไซ|จักรยานยนต์|รายเดือน|เดือนละ|สติ๊?กเกอร์)/i.test(raw)) return false;
-  return /(คืน|ค้าง|รายวัน|ชั่วคราว|วันเดียว|มาเยี่ยม|ญาติ|เพื่อน|แฟน|พี่|น้อง|แม่|พ่อ|ครอบครัว|ทะเบียน)/.test(raw);
+  // "เช่า / ประจำ / ลงทะเบียน" mean monthly parking unless the text also gives
+  // nights or a short stay (owner 2026-12-10: "อยากเช่าที่จอดครับพี่" got the AI).
+  const shortStay = /(คืน|ค้าง|รายวัน|ชั่วคราว|วันเดียว|มาเยี่ยม)/.test(raw);
+  if (!shortStay && /(เช่า|ประจำ|ลงทะเบียน)/.test(raw)) return false;
+  return shortStay || /(ญาติ|เพื่อน|แฟน|พี่|น้อง|แม่|พ่อ|ครอบครัว|ทะเบียน)/.test(raw);
 }
 
 function isParkingIntent(text) {
@@ -3168,6 +3172,9 @@ function isParkingIntent(text) {
   if (!normalized) return false;
   if (/^\s*บริการ\s*ที่จอดรถ\s*$/i.test(normalized)) return true;
   if (/^ขอเช่าที่จอด/i.test(normalized)) return true;
+  // "เอารถมาจอดประจำ" / "ลงทะเบียนรถ" = monthly parking (owner 2026-12-10).
+  if (/(รถ|จอด)/.test(normalized) && /(ประจำ|ลงทะเบียน)/.test(normalized) &&
+      !/(คืน|ค้าง|รายวัน|ชั่วคราว|วันเดียว|มาเยี่ยม|มอไซ|มอเตอร์ไซ|จักรยานยนต์)/.test(normalized)) return true;
   if (!PARKING_KEYWORD_RE.test(normalized)) return false;
   if (PARKING_INTENT_RE.test(normalized)) return true;
   const hasQuestionWord = QUESTION_WORD_RE.test(normalized);
