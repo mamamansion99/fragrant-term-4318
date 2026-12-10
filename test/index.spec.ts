@@ -735,7 +735,7 @@ describe('Worker routes', () => {
 		// The rich menu's "รายละเอียดห้อง" and leads' own versions of it get
 		// everything in one reply.
 		const isDetailPack = (r: any) => r.fastReply?.length === 3 &&
-			r.fastReply[2].type === 'text' && String(r.fastReply[2].text).startsWith('[ค่าเช่า]');
+			r.fastReply[2].type === 'text' && String(r.fastReply[2].text).startsWith('มามาแมนชั่น ฉลองกรุง 37');
 		for (const t of ['รายละเอียดห้อง', 'ขอรายละเอียดหน่อยนะครับ', 'ขอดูรายละเอียดห้องพักหน่อยครับ',
 			'สอบถามห้องพักค่ะ', 'ขออนุญาตสอบถามห้องค่ะ', 'สนใจห้องมาตรฐานค่ะ', 'อยากทราบข้อมูลหอพักคะ',
 			'เพื่อนสนใจหอเลยรบกวนถามรายละเอียดค่าใช้จ่ายต่างๆค่ะ ขอบคุณค่ะ',
@@ -747,10 +747,12 @@ describe('Worker routes', () => {
 			expect(isDetailPack(detail), t).toBe(true);
 		}
 		const info = (await kind('รายละเอียดห้อง')).fastReply[2].text;
-		for (const heading of ['[ค่าเช่า]', '[ค่าน้ำ-ไฟ/เน็ต]', '[ขนาด/เลย์เอาต์]', '[เฟอร์นิเจอร์]',
-			'[เครื่องใช้ไฟฟ้า]', '[เงินประกัน/สัญญา]', '[ที่จอดรถ]', '[เข้าอยู่เร็วสุด]']) {
-			expect(info).toContain(heading);
+		// Owner's own wording (10 Dec 2026), no "appliances 250/month" line.
+		for (const line of ['ห้องมาตรฐาน (22 ตร.ม.) 4,000฿/เดือน', 'ห้องมุม (23 ตร.ม.) 4,500฿/เดือน',
+			'ค่าส่วนกลาง 200฿/เดือน', 'รถยนต์ 800฿/เดือน', 'เข้าอยู่จ่าย 10,200-10,700฿', 'จองห้อง 2,000฿']) {
+			expect(info).toContain(line);
 		}
+		expect(info).not.toContain('250');
 		expect(info).not.toMatch(/\n +\S/);
 		// Tenants, finished conversations, free-room and booking asks are not it.
 		for (const t of ['ช่วยแจ้งรายละเอียดการแจ้งออกหน่อยค่ะ', 'กรอกข้อมูลเรียบร้อยแล้วค่ะ',

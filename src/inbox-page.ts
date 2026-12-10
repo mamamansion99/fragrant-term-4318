@@ -50,7 +50,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .tab{padding:8px 15px;border-radius:999px;background:var(--raised);font-weight:500;font-size:15px;display:flex;gap:6px;align-items:center}
 .tab.on{background:var(--ink);color:var(--surface)}
 .tab .n{font-size:12px;min-width:20px;padding:0 6px;border-radius:999px;background:var(--wait);color:#fff;text-align:center}
-.search{margin:0 16px 8px}.search input{width:100%;border:1px solid var(--line);background:var(--raised);border-radius:12px;padding:10px 12px;font:inherit;color:var(--ink)}
+.search{margin:0 16px 8px;position:relative}.search input{width:100%;border:1px solid var(--line);background:var(--raised);border-radius:12px;padding:10px 40px 10px 12px;font:inherit;color:var(--ink)}
+.search .qx{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;border:0;border-radius:999px;background:var(--line);color:var(--ink);font-size:15px;line-height:1;cursor:pointer}
 .list{flex:1;overflow-y:auto;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 .row{display:flex;gap:12px;padding:12px 16px;align-items:center;width:100%;text-align:left}
 .row:active{background:var(--raised)}
@@ -107,6 +108,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .fx-tbtn{border-top:1px solid #e5e5e5;padding:11px;text-align:center;color:#42659a;font-size:14px}
 .fx-text{background:var(--raised);color:var(--ink);border-radius:14px;padding:8px 12px;white-space:pre-wrap;display:inline-block}
 .fx-photo{max-width:240px;max-height:320px;object-fit:contain;border-radius:12px;display:block}
+.b .fx-photo{width:240px;max-width:100%;height:auto}.b.out .fx-photo{margin-left:auto}
 .stk{max-width:120px;padding:2px}.stk img{width:110px;height:auto;display:block}
 .stk.in{background:none;border:0}.stk.out{background:none}
 .hold{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 16px;font-size:14.5px;border-top:1px solid var(--line)}
@@ -208,7 +210,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
       <button class="tab" data-f="lead">ลูกค้าใหม่</button>
       <button class="tab" data-f="tenant">ผู้เช่า</button>
     </div>
-    <div class="search"><input id="q" placeholder="ค้นหาชื่อ ห้อง หรือข้อความ" autocomplete="off"></div>
+    <div class="search"><input id="q" placeholder="ค้นหาชื่อ ห้อง หรือข้อความ" autocomplete="off"><button class="qx" id="qx" type="button" title="ล้างคำค้น" aria-label="ล้างคำค้น" hidden>✕</button></div>
     <div class="list" id="list"></div>
     <div class="legend"><span><i style="background:var(--wait)"></i>รอตอบ</span><span><i style="background:var(--ai-dot)"></i>AI ดูแล</span><span><i style="background:var(--human)"></i>คนดูแล</span></div>
   </section>
@@ -768,7 +770,9 @@ $('list').addEventListener('click', (e) => {
 });
 $('tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (!b) return;
   filter = b.dataset.f; [...$('tabs').children].forEach((x) => x.classList.toggle('on', x === b)); loadList(); });
-let qt; $('q').addEventListener('input', () => { clearTimeout(qt); qt = setTimeout(loadList, 300); });
+let qt; $('q').addEventListener('input', () => { $('qx').hidden = !$('q').value; clearTimeout(qt); qt = setTimeout(loadList, 300); });
+// One tap clears the search; the keyboard stays closed (no focus on the box).
+$('qx').addEventListener('click', () => { $('q').value = ''; $('qx').hidden = true; clearTimeout(qt); loadList(); });
 $('back').onclick = () => history.back();
 window.onpopstate = () => { if (current) closeThread(); };
 $('text').addEventListener('input', grow);

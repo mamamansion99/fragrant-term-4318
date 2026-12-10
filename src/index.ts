@@ -10514,15 +10514,32 @@ function isRoomDetailAsk(text) {
   return compact.length <= ROOM_DETAIL_OPENER_MAX_LENGTH && ROOM_DETAIL_OPENER_RE.test(compact);
 }
 
-const ROOM_DETAIL_ALL_KEYS = [
-  'ROOM_RENT', 'ROOM_UTIL', 'ROOM_SIZE', 'ROOM_FURNITURE',
-  'ROOM_APPLIANCE', 'ROOM_DEPOSIT', 'ROOM_PARKING', 'ROOM_EARLIEST'
-];
+// Owner's own wording (Reminders, 10 Dec 2026): the per-topic blocks read as
+// "appliances 250/month" and confused customers. Prices: rent 4,000/4,500,
+// deposit 6,000 + common fee 200 → move-in 10,200–10,700.
+const ROOM_DETAIL_OWNER_TEXT = `มามาแมนชั่น ฉลองกรุง 37
+
+• แอร์ทุกห้อง
+• เฟอร์นิเจอร์ทุกห้อง
+• Wi-Fi ฟรี
+
+ห้องมาตรฐาน (22 ตร.ม.) 4,000฿/เดือน
+ห้องมุม (23 ตร.ม.) 4,500฿/เดือน
+
+• ไฟ 8฿/หน่วย
+• น้ำ 18฿/หน่วย
+• ค่าส่วนกลาง 200฿/เดือน
+
+จอดรถ (มีหลังคา)
+• มอเตอร์ไซค์ฟรี
+• รถยนต์ 800฿/เดือน
+
+• สัญญาเช่า 1 ปี
+• เข้าอยู่จ่าย 10,200-10,700฿
+• จองห้อง 2,000฿`;
 
 function buildRoomDetailAllText() {
-  return ROOM_DETAIL_ALL_KEYS
-    .map((key) => roomDetailByKey(key).split('\n').map((line) => line.trim()).join('\n'))
-    .join('\n\n');
+  return ROOM_DETAIL_OWNER_TEXT;
 }
 
 function fixDetailByKey(key) {
