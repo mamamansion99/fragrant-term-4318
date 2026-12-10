@@ -3152,6 +3152,17 @@ function isKmitlTravelGuideIntent(text) {
 }
 
 // Detects general parking interest by requiring the parking keyword plus a basic intent verb.
+// A tenant's guest / overnight car ("พี่ชายมาจอดหนึ่งคืน") is not the monthly
+// parking card: it goes to the tenant AI router (n8n MM_AI_Tenant_Draft), which
+// reads the chat and sends the 50/night bill itself (owner 2026-12-10).
+function isGuestNightParkingText(text) {
+  const raw = String(text || '').trim();
+  if (!raw || /^\s*บริการ\s*ที่จอดรถ\s*$/i.test(raw)) return false;
+  if (!PARKING_KEYWORD_RE.test(raw) && !/(เอารถ|นำรถ|รถมา)/.test(raw)) return false;
+  if (/(มอไซ|มอเตอร์ไซ|จักรยานยนต์|รายเดือน|เดือนละ|สติ๊?กเกอร์)/i.test(raw)) return false;
+  return /(คืน|ค้าง|รายวัน|ชั่วคราว|วันเดียว|มาเยี่ยม|ญาติ|เพื่อน|แฟน|พี่|น้อง|แม่|พ่อ|ครอบครัว|ทะเบียน)/.test(raw);
+}
+
 function isParkingIntent(text) {
   const normalized = (text || '').trim();
   if (!normalized) return false;
@@ -3999,7 +4010,7 @@ function classifyTextCommand(text, options = {}) {
   if (fridgeIntent.matches) {
     return { kind: 'fridge_info', statePolicy: TEXT_COMMAND_BYPASS_FLOW };
   }
-  if (isParkingIntent(raw)) {
+  if (isParkingIntent(raw) && !options.tenantGuestParking) {
     return { kind: 'parking_info', statePolicy: TEXT_COMMAND_BYPASS_FLOW };
   }
   if (ROOM_LABEL_MAP[raw] || FIX_LABEL_MAP[raw]) {
@@ -8237,10 +8248,13 @@ const worker = {
           // A lead handed to staff (or a chat staff are answering) gets no canned
           // replies: BEER failed screening, then got "ตอนนี้มีห้องว่างครับ".
           const heldLead = ev.source?.type === 'user' && await leadOnHold(env, userId);
-          const precomputedFastReply = heldLead ? null : await quickKeywordReply(textIn, env, userId);
+          const tenantGuestParking = ev.source?.type === 'user' && isGuestNightParkingText(textIn) &&
+            ['TENANT', 'STAFF'].includes(await inboxContactType(env, userId));
+          const precomputedFastReply = (heldLead || tenantGuestParking) ? null : await quickKeywordReply(textIn, env, userId);
           const commandRoute = classifyTextCommand(textIn, {
             fastReply: precomputedFastReply,
             leadOnHold: heldLead,
+            tenantGuestParking,
             isOwnerGroup: isOwnerGroupChat(env, chatId)
           });
           // No command matched: whatever consumes the text from here on is a
@@ -8829,7 +8843,7 @@ const worker = {
           const changeLineKey = userId ? TENANT_CHANGE_KEY_PREFIX + userId : '';
           const changeLineState = userId ? await kvGet(env, changeLineKey) : null;
           const fridgeIntent = heldLead ? { matches: false } : detectFridgeIntent(textIn);
-          const parkingServiceKeyword = !heldLead && isParkingIntent(textIn);
+          const parkingServiceKeyword = !heldLead && !tenantGuestParking && isParkingIntent(textIn);
           const isPaymentMenuBypass = /^\s*จ่าย\s*เงิน\s*มามา\s*แมนชั่น\s*$/i.test(textIn);
           const isPaymentMenu = isPaymentMenuBypass;
           const checkoutPaymentShortcut = parseCheckoutPaymentText(textIn);
