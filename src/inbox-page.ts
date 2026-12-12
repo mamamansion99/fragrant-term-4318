@@ -192,7 +192,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .opt b{display:block;font-weight:600}.opt small{color:var(--mute);font-size:12.5px}.opt .ic{font-size:20px;line-height:1.3}
 .sc{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .sc .t{flex:1;min-width:0}.sc .t small{display:block;color:var(--mute);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sc button{padding:5px 10px;border-radius:999px;background:var(--raised);font-size:13px}
+.sc button{flex:none;min-width:44px;min-height:44px;padding:5px 10px;border-radius:999px;background:var(--raised);font-size:13px;
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .form{display:grid;gap:8px;margin-top:12px}.form input,.form select,.form textarea{width:100%;font:inherit;border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:var(--raised);color:var(--ink)}
 .toast{position:absolute;left:50%;bottom:150px;z-index:20;transform:translate(-50%,20px);opacity:0;transition:.25s;background:var(--ink);color:var(--surface);
   padding:10px 16px;border-radius:999px;font-size:15px;font-weight:500;white-space:nowrap;pointer-events:none}
@@ -258,7 +259,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
   <div class="sheet" id="scsheet" hidden><div class="pane">
     <h3>ปุ่มด่วน</h3><p class="hint">ทุกคนในทีมเห็นชุดเดียวกัน ข้อความจะขึ้นในช่องพิมพ์ให้แก้ก่อนส่ง ส่วนรูปและการ์ดส่งทันที</p>
     <div id="sclist"></div>
-    <div class="form">
+    <div class="form" id="scform">
       <input id="scLabel" placeholder="ชื่อปุ่ม เช่น 🔗 ลิงก์จอง" maxlength="40">
       <select id="scKind"><option value="text">ข้อความ</option><option value="image">รูป (ลิงก์ .jpg/.png)</option><option value="roomcard">การ์ดรูปห้อง</option></select>
       <textarea id="scBody" rows="5" placeholder="ข้อความ หรือ ลิงก์รูป https://…jpg"></textarea>
@@ -952,13 +953,21 @@ let editing = null;
 function renderScList() {
   $('sclist').innerHTML = shortcuts.map((x) => '<div class="sc"><div class="t">' + esc(x.label) + '<small>' +
     esc(x.kind === 'roomcard' ? 'การ์ดรูปห้อง + ข้อมูลทุกหัวข้อ' : x.kind === 'image' ? 'รูป: ' + x.body : x.body) + '</small></div>' +
-    '<button data-ed="' + x.id + '">แก้</button><button data-del="' + x.id + '">ลบ</button></div>').join('');
+    '<button type="button" data-ed="' + x.id + '">แก้</button><button type="button" data-del="' + x.id + '">ลบ</button></div>').join('');
 }
 function fillForm(x) { editing = x ? x.id : null; $('scLabel').value = x ? x.label : ''; $('scKind').value = x ? x.kind : 'text'; $('scBody').value = x ? x.body || '' : ''; }
-function openScSheet() { renderScList(); fillForm(null); $('scsheet').hidden = false; }
+function openScSheet() {
+  const sheet = $('scsheet');
+  renderScList(); fillForm(null); sheet.hidden = false;
+  sheet.querySelector('.pane').scrollTop = 0;
+}
 $('sclist').addEventListener('click', async (e) => {
   const ed = e.target.closest('[data-ed]'), del = e.target.closest('[data-del]');
-  if (ed) fillForm(shortcuts.find((s) => String(s.id) === ed.dataset.ed));
+  if (ed) {
+    fillForm(shortcuts.find((s) => String(s.id) === ed.dataset.ed));
+    $('scform').scrollIntoView({ block: 'start' });
+    return;
+  }
   if (del) {
     if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'ยืนยันลบ'; return; }
     const d = await api('/inbox/api/shortcuts/delete', { method: 'POST', body: JSON.stringify({ id: Number(del.dataset.del) }) });
