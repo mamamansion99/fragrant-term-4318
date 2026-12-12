@@ -11,7 +11,7 @@
  * Customers keep talking to the same LINE OA; only staff change where they
  * read and reply. Group chats are not part of the inbox.
  * ----------------------------------------------------- */
-import { INBOX_PAGE_HTML } from './inbox-page';
+import { INBOX_PAGE_HTML, INBOX_VIDEO_MAX } from './inbox-page';
 import { INBOX_ICON_180, INBOX_ICON_512 } from './inbox-assets';
 
 const TOKEN_DAYS = 30;
@@ -494,6 +494,7 @@ async function setHuman(env, userId, staff, holdMs) {
 // random id and stays up for good, because customers open old photos later.
 const PHOTO_ID_RE = /^[a-f0-9]{32}$/;
 const PHOTO_MAX = { orig: 10 * 1024 * 1024, preview: 1024 * 1024 };
+const VIDEO_PREVIEW_MAX = 1_000_000;
 
 function jpegBytes(b64, max) {
   if (typeof b64 !== 'string' || !b64 || b64.length > Math.ceil(max / 3) * 4 + 4) return null;
@@ -523,13 +524,59 @@ async function servePhoto(env, path) {
   return new Response(bytes, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
 }
 
+async function storeVideo(env, origin, file, preview) {
+  if (!env.KV || !(file instanceof File) || file.size < 12 || file.size > INBOX_VIDEO_MAX ||
+      !(preview instanceof File) || preview.size < 4 || preview.size > VIDEO_PREVIEW_MAX) return null;
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const jpeg = new Uint8Array(await preview.arrayBuffer());
+  const format = new TextDecoder().decode(header.subarray(4, 12));
+  if (!format.startsWith('ftyp') || format === 'ftypqt  ' ||
+      jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return null;
+  const id = crypto.randomUUID().replace(/-/g, '');
+  await env.KV.put(`inbox-video:${id}:preview`, jpeg);
+  await env.KV.put(`inbox-video:${id}:orig`, await file.arrayBuffer());
+  return { original: `${origin}/inbox/video/${id}/orig.mp4`, preview: `${origin}/inbox/video/${id}/preview.jpg` };
+}
+
+async function serveVideo(env, path, request) {
+  const match = path.match(/^\/inbox\/video\/([a-f0-9]{32})\/(orig\.mp4|preview\.jpg)$/);
+  if (!match || !env.KV) return new Response('not found', { status: 404 });
+  const isVideo = match[2] === 'orig.mp4';
+  const bytes = await env.KV.get(`inbox-video:${match[1]}:${isVideo ? 'orig' : 'preview'}`, 'arrayBuffer');
+  if (!bytes) return new Response('not found', { status: 404 });
+  const size = bytes.byteLength;
+  const headers = new Headers({
+    'content-type': isVideo ? 'video/mp4' : 'image/jpeg',
+    'content-length': String(size),
+    'cache-control': 'public, max-age=31536000, immutable',
+    'x-content-type-options': 'nosniff'
+  });
+  if (isVideo) headers.set('accept-ranges', 'bytes');
+  if (request.method === 'HEAD') return new Response(null, { headers });
+  const range = isVideo && (request.headers.get('range') || '').match(/^bytes=(\d*)-(\d*)$/);
+  if (!range || !(range[1] || range[2])) return new Response(bytes, { headers });
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start > end) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes' } });
+  headers.set('content-range', `bytes ${start}-${end}/${size}`);
+  headers.set('content-length', String(end - start + 1));
+  return new Response(new Uint8Array(bytes, start, end - start + 1), { status: 206, headers });
+}
+
 async function sendReply(env, request, staff, deps) {
-  const body = await request.json().catch(() => ({}));
+  const isVideoUpload = (request.headers.get('content-type') || '').startsWith('multipart/form-data;');
+  if (isVideoUpload && Number(request.headers.get('content-length')) > INBOX_VIDEO_MAX + VIDEO_PREVIEW_MAX + 16_384) {
+    return json({ ok: false, error: 'video_size' }, 413);
+  }
+  const form = isVideoUpload ? await request.formData().catch(() => null) : null;
+  if (isVideoUpload && (!form || form.get('kind') !== 'video')) return json({ ok: false, error: 'video' }, 400);
+  const body = form ? { u: form.get('u'), kind: 'video' } : await request.json().catch(() => ({}));
   const userId = String(body.u || '');
   const text = String(body.text || '').trim();
-  let kind = ['roomcard', 'sticker', 'photo'].includes(body.kind) ? body.kind : 'text';
+  let kind = ['roomcard', 'sticker', 'photo', 'video'].includes(body.kind) ? body.kind : 'text';
   let imageUrl = '';
   let photo = null;
+  let video = null;
   if (kind === 'photo') {
     if (!userId.startsWith('U')) return json({ ok: false, error: 'missing' }, 400);
     photo = await storePhoto(env, new URL(request.url).origin, body);
@@ -543,6 +590,16 @@ async function sendReply(env, request, staff, deps) {
   }
   if (!userId.startsWith('U') || (kind === 'text' && !text)) return json({ ok: false, error: 'missing' }, 400);
   if (text.length > 4900) return json({ ok: false, error: 'too_long' }, 400);
+  if (kind === 'video') {
+    const origin = new URL(request.url).origin;
+    if (!form || !/^U[0-9a-f]{32}$/.test(userId) || !origin.startsWith('https://')) {
+      return json({ ok: false, error: 'video' }, 400);
+    }
+    const file = form.get('orig');
+    if (file instanceof File && file.size > INBOX_VIDEO_MAX) return json({ ok: false, error: 'video_size' }, 413);
+    video = await storeVideo(env, origin, file, form.get('preview'));
+    if (!video) return json({ ok: false, error: 'video' }, 400);
+  }
   // Stickers: LINE only delivers the packages it allows bots to send; the page offers those.
   const packageId = String(body.packageId || ''), stickerId = String(body.stickerId || '');
   if (kind === 'sticker' && !(/^\d{1,9}$/.test(packageId) && /^\d{1,12}$/.test(stickerId))) return json({ ok: false, error: 'sticker' }, 400);
@@ -555,6 +612,8 @@ async function sendReply(env, request, staff, deps) {
       ? [{ type: 'image', originalContentUrl: imageUrl, previewImageUrl: imageUrl }]
     : kind === 'photo'
       ? [{ type: 'image', originalContentUrl: photo.original, previewImageUrl: photo.preview }]
+    : kind === 'video'
+      ? [{ type: 'video', originalContentUrl: video.original, previewImageUrl: video.preview }]
       : [{ type: 'text', text }];
   // Replying to one message: LINE shows it quoted above the staff text.
   let quotedId = '';
@@ -1024,6 +1083,7 @@ export async function handleInboxRequest(request, env, url, deps) {
   if (request.method === 'GET' && path === '/inbox/auth/callback') return loginCallback(env, url, request);
   if (request.method === 'GET' && path === '/inbox/auth/poll') return loginPoll(env, url);
   if ((request.method === 'GET' || request.method === 'HEAD') && path.startsWith('/inbox/photo/')) return servePhoto(env, path);
+  if ((request.method === 'GET' || request.method === 'HEAD') && path.startsWith('/inbox/video/')) return serveVideo(env, path, request);
   if (request.method === 'GET' && path === '/inbox/api/login-config') return json({ ok: true, lineLogin: lineLoginConfigured(env) });
   if (request.method === 'GET' && (path === '/inbox' || path === '/inbox/')) {
     return new Response(INBOX_PAGE_HTML, {

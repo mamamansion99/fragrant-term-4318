@@ -112,6 +112,25 @@ describe('inbox', () => {
 
 describe('inbox drafts and facts', () => {
 	const U = 'Uinboxdraft00000000000000000000002';
+	it('keeps a name-only A999 chat waiting when the shadow workflow saves a draft without sending', async () => {
+		const { handleInboxRequest } = await import('../src/inbox');
+		const logId = 'A999-name-only';
+		await recordInboxEvent(e, { ...inbound('สมชาย ใจดี', logId, new Date(Date.now() - 1000).toISOString()), userId: U });
+		const url = new URL('https://example.com/inbox/api/ingest');
+		const res = await handleInboxRequest(new Request(url, {
+			method: 'POST',
+			headers: { 'x-inbox-secret': 'test-ingest', 'content-type': 'application/json' },
+			body: JSON.stringify({ userId: U, inLogId: logId, draft: 'สวัสดีครับ ติดต่อสอบถามเรื่องอะไรครับ', verdict: 'DRAFT_ONLY', aiSent: false })
+		}), { ...e, INBOX_INGEST_SECRET: 'test-ingest' }, url, {});
+		expect(res.status).toBe(200);
+		const token = await issueInboxToken(e, STAFF);
+		const waiting = (await get('/inbox/api/chats?f=waiting', token)).body.chats;
+		expect(waiting.some((c: any) => c.u === U)).toBe(true);
+		const thread = (await get(`/inbox/api/messages?u=${U}`, token)).body;
+		expect(thread.draft.text).toContain('สอบถามเรื่องอะไร');
+		expect(thread.messages.map((m: any) => m.dir)).toEqual(['IN']);
+	});
+
 	it('offers the newest unused AI draft until someone replies, and shows screening facts', async () => {
 		const token = await issueInboxToken(e, STAFF);
 		const now = Date.now();
@@ -379,6 +398,62 @@ describe('photos staff attach from the phone', () => {
 			expect(served.status).toBe(200);
 			expect(served.headers.get('content-type')).toBe('image/jpeg');
 			expect(new Uint8Array(await served.arrayBuffer())[0]).toBe(0xff);
+		} finally {
+			fetchMock.deactivate();
+		}
+	});
+});
+
+describe('videos staff attach from the phone', () => {
+	const U = 'U' + 'a'.repeat(32);
+	const MP4 = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1]);
+	const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
+	function post(token: string, video = MP4, preview = JPEG) {
+		const form = new FormData();
+		form.set('u', U);
+		form.set('kind', 'video');
+		form.set('orig', new Blob([video], { type: 'video/mp4' }), 'A999.mp4');
+		form.set('preview', new Blob([preview], { type: 'image/jpeg' }), 'preview.jpg');
+		return SELF.fetch('https://example.com/inbox/api/send', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+	}
+
+	it('requires staff and rejects invalid or oversized uploads', async () => {
+		const token = await issueInboxToken(e, STAFF);
+		expect((await post('')).status).toBe(401);
+		expect((await post(token, JPEG)).status).toBe(400);
+		expect((await post(token, MP4, MP4)).status).toBe(400);
+		expect((await post(token, new Uint8Array(24_000_001))).status).toBe(413);
+	});
+
+	it('sends a LINE video, keeps it in the thread, and serves the picture and seek ranges', async () => {
+		fetchMock.activate();
+		fetchMock.disableNetConnect();
+		let pushed: any;
+		fetchMock.get('https://api.line.me').intercept({ path: '/v2/bot/message/push', method: 'POST' })
+			.reply(200, (opts: any) => { pushed = JSON.parse(String(opts.body)); return { sentMessages: [{ id: '8199' }] }; });
+		try {
+			const token = await issueInboxToken(e, STAFF);
+			expect((await post(token)).status).toBe(200);
+			expect(pushed.to).toBe(U);
+			const [video] = pushed.messages;
+			expect(video.type).toBe('video');
+			expect(video.originalContentUrl).toMatch(/^https:\/\/example\.com\/inbox\/video\/[a-f0-9]{32}\/orig\.mp4$/);
+			expect(video.previewImageUrl).toBe(video.originalContentUrl.replace('orig.mp4', 'preview.jpg'));
+			const thread = (await get(`/inbox/api/messages?u=${U}`, token)).body;
+			expect(thread.messages[0].rich).toEqual([video]);
+
+			const head = await SELF.fetch(video.originalContentUrl, { method: 'HEAD' });
+			expect(head.headers.get('content-type')).toBe('video/mp4');
+			expect(head.headers.get('content-length')).toBe(String(MP4.length));
+			const range = await SELF.fetch(video.originalContentUrl, { headers: { Range: 'bytes=4-7' } });
+			expect(range.status).toBe(206);
+			expect(range.headers.get('content-range')).toBe(`bytes 4-7/${MP4.length}`);
+			expect(await range.text()).toBe('ftyp');
+			const invalid = await SELF.fetch(video.originalContentUrl, { headers: { Range: 'bytes=8199-' } });
+			expect(invalid.status).toBe(416);
+			const photo = await SELF.fetch(video.previewImageUrl);
+			expect(photo.headers.get('content-type')).toBe('image/jpeg');
+			expect(new Uint8Array(await photo.arrayBuffer())).toEqual(JPEG);
 		} finally {
 			fetchMock.deactivate();
 		}

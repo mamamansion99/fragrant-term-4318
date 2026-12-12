@@ -3,6 +3,8 @@
 // the bot (type "inbox" in a 1:1 chat with the OA); the token in it is kept in
 // localStorage and sent as a bearer token. Layout follows the mockup staff
 // reviewed: three tabs, three status colours, AI suggestion above the composer.
+// Keep the video in a single value in the same KV as the photos.
+export const INBOX_VIDEO_MAX = 24_000_000;
 export const INBOX_PAGE_HTML = `<!doctype html>
 <html lang="th">
 <head>
@@ -109,6 +111,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .fx-text{background:var(--raised);color:var(--ink);border-radius:14px;padding:8px 12px;white-space:pre-wrap;display:inline-block}
 .fx-photo{max-width:240px;max-height:320px;object-fit:contain;border-radius:12px;display:block}
 .b .fx-photo{width:240px;max-width:100%;height:auto}.b.out .fx-photo{margin-left:auto}
+.fx-video{display:block;width:240px;max-width:100%;max-height:320px;border-radius:12px;margin-top:6px;background:#000}
+.b.out .fx-video{margin-left:auto}
 .stk{max-width:120px;padding:2px}.stk img{width:110px;height:auto;display:block}
 .stk.in{background:none;border:0}.stk.out{background:none}
 .hold{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 16px;font-size:14.5px;border-top:1px solid var(--line)}
@@ -232,8 +236,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
     <div class="compose">
       <button class="stkbtn qkbtn" id="qkbtn" aria-label="ข้อความลัด">+</button>
       <button class="stkbtn" id="stkbtn" aria-label="สติกเกอร์">😊</button>
-      <button class="stkbtn" id="photobtn" aria-label="แนบรูป">📷</button>
-      <input type="file" id="photofile" accept="image/*" hidden>
+      <button class="stkbtn" id="photobtn" aria-label="แนบรูปหรือวิดีโอ" title="แนบรูปหรือวิดีโอ">📎</button>
+      <input type="file" id="photofile" accept="image/*,video/*,.mp4" hidden>
       <textarea id="text" rows="1" placeholder="พิมพ์ตอบลูกค้า"></textarea>
       <button class="send" id="send" aria-label="ส่ง">➤</button>
     </div>
@@ -247,8 +251,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
     <button class="opt" id="endcancel" style="justify-content:center"><b>ยกเลิก</b></button>
   </div></div>
   <div class="sheet" id="photosheet" hidden><div class="pane">
-    <h3>ส่งรูปนี้ให้ลูกค้า</h3><p class="hint">ส่งแล้วแก้หรือลบไม่ได้ · Enter = ส่ง</p>
-    <img id="photoprev" alt="รูปที่จะส่ง" style="display:block;max-width:100%;max-height:50vh;margin:0 auto 12px;border-radius:12px">
+    <h3 id="phototitle">ส่งรูปนี้ให้ลูกค้า</h3><p class="hint">ส่งแล้วแก้หรือลบไม่ได้ · Enter = ส่ง</p>
+    <img id="photoprev" alt="ภาพตัวอย่าง" style="display:block;max-width:100%;max-height:50vh;margin:0 auto 12px;border-radius:12px">
     <div class="acts"><button class="btn go" id="photosend">ส่งรูป</button><button class="btn" id="photocancel" style="margin-left:auto">ยกเลิก</button></div>
   </div></div>
   <div class="sheet" id="scsheet" hidden><div class="pane">
@@ -281,7 +285,9 @@ const t2 = (ms) => { const d = new Date(ms), n = new Date(); return d.toDateStri
   ? d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }); };
 const mins = (m) => m < 60 ? m + ' นาที' : Math.floor(m / 60) + ' ชม.';
 async function api(path, opt = {}) {
-  const res = await fetch(path, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + token, 'content-type': 'application/json' } });
+  const headers = { ...(opt.headers || {}), Authorization: 'Bearer ' + token };
+  if (!(opt.body instanceof FormData)) headers['content-type'] = 'application/json';
+  const res = await fetch(path, { ...opt, headers });
   if (res.status === 401) { try { localStorage.removeItem('inboxToken'); } catch (_) {} showLogin('การเข้าสู่ระบบหมดอายุ'); throw new Error('auth'); }
   return res.json();
 }
@@ -419,6 +425,7 @@ function richHtml(list) {
     if (!m) return '';
     if (m.type === 'text') return '<div class="fx-text">' + esc(m.text) + '</div>';
     if (m.type === 'image') return '<img class="fx-photo" src="' + fxSafe(m.previewImageUrl || m.originalContentUrl) + '" alt="รูป">';
+    if (m.type === 'video') return '<video class="fx-video" controls playsinline preload="none" src="' + fxSafe(m.originalContentUrl) + '" poster="' + fxSafe(m.previewImageUrl) + '"></video>';
     if (m.type === 'sticker') return '';
     if (m.type === 'flex') {
       const c = m.contents || {};
@@ -838,22 +845,41 @@ $('stkgrid').addEventListener('click', async (e) => {
   const d = await api('/inbox/api/send', { method: 'POST', body: JSON.stringify({ u: current, kind: 'sticker', packageId: b.dataset.pkg, stickerId: b.dataset.s }) }).catch(() => ({}));
   if (d.ok) pendingDone(row); else pendingFail(row, () => { $('stkpanel').hidden = false; renderStickers(); });
 });
-// A photo from the phone: shrunk to JPEG here (LINE takes up to 10 MB, the
-// preview up to 1 MB), shown once to confirm, then stored and sent by the worker.
-let photoData = null;
+// Prepare the JPEG or first video frame before showing the send confirmation.
+let attachment = null, attachmentVersion = 0;
 function loadImage(file) {
   return new Promise((ok, bad) => { const img = new Image(); const u = URL.createObjectURL(file);
     img.onload = () => { URL.revokeObjectURL(u); ok(img); }; img.onerror = () => { URL.revokeObjectURL(u); bad(new Error('decode')); }; img.src = u; });
 }
 function jpegOf(img, maxSide, quality) {
-  const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  const width = img.naturalWidth || img.videoWidth, height = img.naturalHeight || img.videoHeight;
+  const s = Math.min(1, maxSide / Math.max(width, height));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(width * s)); c.height = Math.max(1, Math.round(height * s));
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', quality);
 }
+async function videoPreview(file) {
+  const video = document.createElement('video');
+  video.preload = 'auto'; video.muted = true; video.playsInline = true;
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('decode timeout')), 10000);
+      video.onerror = () => { clearTimeout(timer); reject(new Error('decode')); };
+      video.onloadeddata = () => {
+        clearTimeout(timer);
+        try { resolve(jpegOf(video, 640, 0.8)); } catch (err) { reject(err); }
+      };
+      video.src = url;
+    });
+  } finally {
+    video.onloadeddata = video.onerror = null;
+    video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url);
+  }
+}
 $('photobtn').onclick = () => { if (current) $('photofile').click(); };
 $('photofile').addEventListener('change', () => {
-  const f = $('photofile').files[0]; $('photofile').value = ''; if (f) openPhoto(f);
+  const f = $('photofile').files[0]; $('photofile').value = ''; if (f) openAttachment(f);
 });
 // A screenshot pasted (Cmd/Ctrl+V) anywhere in an open chat opens the same send sheet.
 document.addEventListener('paste', (e) => {
@@ -861,36 +887,61 @@ document.addEventListener('paste', (e) => {
   const item = [...((e.clipboardData && e.clipboardData.items) || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
   const f = item && item.getAsFile();
   if (!f) return;
-  e.preventDefault(); openPhoto(f);
+  e.preventDefault(); openAttachment(f);
 });
 document.addEventListener('keydown', (e) => {
   if ($('photosheet').hidden) return;
   if (e.key === 'Enter') { e.preventDefault(); $('photosend').click(); }
   else if (e.key === 'Escape') closePhoto();
 });
-async function openPhoto(f) {
+async function openAttachment(f) {
+  const u = current, version = ++attachmentVersion;
+  const video = f.type === 'video/mp4' || /\\.mp4$/i.test(f.name);
+  const label = video ? 'วิดีโอ' : 'รูป';
+  if (video && f.size > ${INBOX_VIDEO_MAX}) { toast('วิดีโอต้องไม่เกิน 24 MB'); return; }
+  if (!video && f.type.startsWith('video/')) { toast('กรุณาเลือกวิดีโอ MP4'); return; }
   try {
-    const img = await loadImage(f);
-    let orig = jpegOf(img, 2048, 0.85);
-    if (orig.length > 13000000) orig = jpegOf(img, 1600, 0.75);
-    let preview = jpegOf(img, 640, 0.8);
-    if (preview.length > 1300000) preview = jpegOf(img, 480, 0.6);
-    photoData = { orig: orig.split(',')[1], preview: preview.split(',')[1] };
+    const img = video ? null : await loadImage(f);
+    let orig = video ? f : jpegOf(img, 2048, 0.85).split(',')[1];
+    if (!video && orig.length > 13000000) orig = jpegOf(img, 1600, 0.75).split(',')[1];
+    let preview = video ? await videoPreview(f) : jpegOf(img, 640, 0.8);
+    if (!video && preview.length > 1300000) preview = jpegOf(img, 480, 0.6);
+    if (current !== u || version !== attachmentVersion) return;
+    attachment = { u, video, label, orig, preview: preview.split(',')[1] };
+    $('phototitle').textContent = 'ส่ง' + label + 'นี้ให้ลูกค้า';
+    $('photosend').textContent = 'ส่ง' + label;
     $('photoprev').src = preview; $('photosheet').hidden = false;
-  } catch (_) { toast('เปิดรูปนี้ไม่ได้ ลองรูปอื่น'); }
+  } catch (_) { toast(video ? 'เปิดวิดีโอนี้ไม่ได้ ลองใช้ไฟล์ MP4 อื่น' : 'เปิดรูปนี้ไม่ได้ ลองรูปอื่น'); }
 }
-function closePhoto() { $('photosheet').hidden = true; photoData = null; $('photoprev').removeAttribute('src'); }
+function closePhoto() {
+  if ($('photosend').disabled) return;
+  $('photosheet').hidden = true; attachment = null; $('photoprev').removeAttribute('src');
+}
 $('photocancel').onclick = closePhoto;
 $('photosheet').addEventListener('click', (e) => { if (e.target === $('photosheet')) closePhoto(); });
 $('photosend').onclick = async () => {
-  if (!photoData || !current) return;
+  if (!attachment || $('photosend').disabled) return;
+  const { u, video, label, orig, preview } = attachment;
+  if (u !== current) { closePhoto(); return; }
   $('photosend').disabled = true; $('photosend').textContent = 'กำลังส่ง…';
+  let sent = false;
   try {
-    const d = await api('/inbox/api/send', { method: 'POST', body: JSON.stringify({ u: current, kind: 'photo', orig: photoData.orig, preview: photoData.preview }) });
-    if (!d.ok) { toast('ส่งรูปไม่สำเร็จ ลองอีกครั้ง'); return; }
-    closePhoto(); toast('ส่งรูปแล้ว ✓'); lastSig = ''; stickToBottom = true; loadThread();
-  } catch (_) { toast('ส่งรูปไม่สำเร็จ ลองอีกครั้ง'); }
-  finally { $('photosend').disabled = false; $('photosend').textContent = 'ส่งรูป'; }
+    let body;
+    if (video) {
+      body = new FormData();
+      body.set('u', u); body.set('kind', 'video'); body.set('orig', orig);
+      body.set('preview', new Blob([Uint8Array.from(atob(preview), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }), 'preview.jpg');
+    } else {
+      body = JSON.stringify({ u, kind: 'photo', orig, preview });
+    }
+    const d = await api('/inbox/api/send', { method: 'POST', body });
+    if (!d.ok) throw new Error(d.error);
+    sent = true;
+  } catch (_) { toast('ส่ง' + label + 'ไม่สำเร็จ ลองอีกครั้ง'); }
+  finally { $('photosend').disabled = false; $('photosend').textContent = 'ส่ง' + label; }
+  if (sent) {
+    closePhoto(); toast('ส่ง' + label + 'แล้ว ✓'); lastSig = ''; stickToBottom = true; loadThread();
+  }
 };
 async function sendShortcut(x) {
   const row = addPending(esc(x.label));
