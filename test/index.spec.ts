@@ -28,6 +28,96 @@ async function buildSignedLineRequest(events: Array<Record<string, any>>, secret
 	});
 }
 
+describe('Silent LINE groups', () => {
+	const groupId = 'C00000000000000000000000000000999';
+	const otherGroupId = 'C00000000000000000000000000000101';
+	const userId = 'U00000000000000000000000000000999';
+	const logUrl = 'https://example.com/webhook/MM_LOG';
+	const gasUrl = 'https://script.google.com/macros/s/test/exec';
+	const fridgeUrl = 'https://example.com/webhook/fridge';
+	const fridgeData = JSON.stringify({ type: 'fridge', action: 'not_ready' });
+
+	function groupEvent(id: string, event: Record<string, any>, sourceGroupId = groupId) {
+		return {
+			timestamp: Date.now(),
+			webhookEventId: id,
+			replyToken: `reply-${id}`,
+			source: { type: 'group', groupId: sourceGroupId, userId },
+			...event
+		};
+	}
+
+	async function replay(events: Array<Record<string, any>>) {
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+		__testables.SILENT_GROUP_IDS.add(groupId);
+		try {
+			const ctx = createExecutionContext();
+			const response = await worker.fetch(await buildSignedLineRequest(events), {
+				...env,
+				LINE_CHANNEL_SECRET: 'line-secret',
+				LINE_ACCESS_TOKEN: 'line-token',
+				N8N_CHAT_LOG_URL: logUrl,
+				N8N_POSTBACK_URL: fridgeUrl,
+				MM_WEBHOOK_URL: gasUrl,
+				WORKER_SECRET: 'worker-test-secret',
+				IMAGE_GROUP_ID: groupId,
+				n8n_slip_receipt_ledger: 'enabled'
+			}, ctx);
+			await waitOnExecutionContext(ctx);
+			expect(response.status).toBe(200);
+			return fetchMock.mock.calls.map(([url, init]) => ({
+				url: String(url),
+				body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+			}));
+		} finally {
+			__testables.SILENT_GROUP_IDS.delete(groupId);
+			fetchMock.mockRestore();
+		}
+	}
+
+	it('sends only inbound logs for messages, postbacks and group membership events', async () => {
+		const text = 'จด b112 ทดสอบ';
+		const events = [
+			groupEvent('fridge', { type: 'postback', postback: { data: fridgeData } }),
+			groupEvent('approve', { type: 'postback', postback: { data: 'act=mgr_approve&room=A999' } }),
+			groupEvent('text', { type: 'message', message: { type: 'text', id: 'text-A999', text } }),
+			groupEvent('image', { type: 'message', message: { type: 'image', id: 'image-A999' } }),
+			...['sticker', 'video', 'audio', 'file', 'location'].map(type =>
+				groupEvent(type, { type: 'message', message: { type, id: `${type}-A999` } })
+			),
+			...['join', 'memberJoined', 'memberLeft'].map(type => groupEvent(type, { type }))
+		];
+		const calls = await replay(events);
+		expect(calls.map(call => call.url)).toEqual(events.map(() => logUrl));
+		for (const event of events) {
+			expect(calls.find(call => call.body.logId === event.webhookEventId)?.body).toMatchObject({
+				direction: 'IN', handler: 'silent_group', sourceType: 'group', groupId, userId,
+				eventType: event.type, messageType: event.message?.type || '', messageId: event.message?.id || ''
+			});
+		}
+		expect(calls.find(call => call.body.logId === 'text')?.body.text).toBe(text);
+		expect(calls.find(call => call.body.logId === 'image')?.body.text).toBe('(image)');
+	});
+
+	it('keeps normal group replies and forwards while excluding silent events from the fridge batch', async () => {
+		const fridge = groupEvent('normal-fridge', { type: 'postback', postback: { data: fridgeData } }, otherGroupId);
+		const approve = groupEvent('normal-approve', { type: 'postback', postback: { data: 'act=mgr_approve&room=A101' } }, otherGroupId);
+		const silent = groupEvent('silent-approve', { type: 'postback', postback: { data: 'act=mgr_approve&room=A999' } });
+		const calls = await replay([fridge, silent, approve]);
+
+		expect(calls.filter(call => call.url === fridgeUrl).map(call => call.body.events)).toEqual([[fridge, approve]]);
+		expect(calls.filter(call => call.url === gasUrl).map(call => call.body.events)).toEqual([[fridge], [approve]]);
+		const lineCalls = calls.filter(call => call.url.startsWith('https://api.line.me/'));
+		expect(lineCalls.map(call => [call.url, call.body.replyToken])).toEqual([
+			['https://api.line.me/v2/bot/message/reply', fridge.replyToken],
+			['https://api.line.me/v2/bot/message/reply', approve.replyToken]
+		]);
+		const silentInbound = calls.filter(call => call.body?.logId === silent.webhookEventId);
+		expect(silentInbound).toMatchObject([{ url: logUrl, body: { handler: 'silent_group', direction: 'IN' } }]);
+		expect(calls.filter(call => call.url !== logUrl).every(call => !JSON.stringify(call.body ?? '').includes(groupId))).toBe(true);
+	});
+});
+
 describe('Room transfer command', () => {
 	it('runs the A999 practice command from the staff group and replies once', async () => {
 		const groupId = 'C355d5b5c8a01d88bf61296b4e10f1575';

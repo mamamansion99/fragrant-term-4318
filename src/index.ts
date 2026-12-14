@@ -15,6 +15,14 @@ function getStateKey(ev) {
   const uid = ev?.source?.userId || 'anon';
   return `${chat}:${uid}`;
 }
+const SILENT_GROUP_IDS = new Set<string>([
+  // Waiting for the LINE group ID of เจ้าหน้าที่ - Mama Mansion.
+]);
+
+function isSilentGroupEvent(ev) {
+  return ev?.source?.type === 'group' && SILENT_GROUP_IDS.has(ev.source.groupId);
+}
+
 const DEFAULT_OWNER_GROUP_IDS = [];
 const DEFAULT_RENEWAL_ADMIN_GROUP_IDS = [
   'C07e625728aee936d59df1bca18bed149'
@@ -5671,7 +5679,7 @@ const worker = {
     }
 
     if (events.length > 0 && env.N8N_POSTBACK_URL) {
-      if (firstEvent?.type === 'postback' && firstEvent?.postback?.data) {
+      if (firstEvent?.type === 'postback' && firstEvent?.postback?.data && !isSilentGroupEvent(firstEvent)) {
         let fridgePostback = null;
         try {
           fridgePostback = JSON.parse(firstEvent.postback.data);
@@ -5684,7 +5692,7 @@ const worker = {
             fetch(env.N8N_POSTBACK_URL, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload)
+              body: JSON.stringify({ ...payload, events: events.filter((ev) => !isSilentGroupEvent(ev)) })
             }).catch((err) => console.error('forward fridge not_ready failed', err))
           );
         }
@@ -5719,6 +5727,11 @@ const worker = {
       };
       console.log('line_event_received', eventReceipt);
       ctx.waitUntil(kvPut(env, `line:event-receipt:${receiptChatId}`, eventReceipt, 60 * 60));
+
+      if (isSilentGroupEvent(ev)) {
+        tagEventLog('silent_group');
+        continue;
+      }
 
       /* -----------------------
        * POSTBACK HANDLER
@@ -15111,6 +15124,7 @@ async function alertUrgentRepair(env, ev, textIn) {
 }
 
 export const __testables = {
+  SILENT_GROUP_IDS,
   isAvailabilityQuestion,
   buildCheckoutCalcPhotoPrompt,
   isFloodReliefDocsAsk,
