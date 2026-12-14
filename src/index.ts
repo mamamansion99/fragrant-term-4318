@@ -6145,7 +6145,7 @@ const worker = {
           const staffName = userId ? await checkinStaffName(env, ev) : '';
           const formUrl = buildStaffFormUrl(data.u, staffName);
           if (!isCheckinStaffChat(chatId) || !userId || !formUrl) {
-            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มเจ้าหน้าที่เท่านั้นค่ะ', 'checkout_form_open_wrong_chat_failed');
+            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มแจ้งเตือนระบบเจ้าหน้าที่เท่านั้นค่ะ', 'checkout_form_open_wrong_chat_failed');
             continue;
           }
           await replyOrPushMessages(
@@ -6163,7 +6163,7 @@ const worker = {
           const userId = String(ev?.source?.userId || '').trim();
           const roomId = String(data.room || '').trim().toUpperCase();
           if (!isCheckinStaffChat(chatId) || !userId || !/^[AB]\d{3,4}$/.test(roomId)) {
-            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มเจ้าหน้าที่เท่านั้นค่ะ', 'checkin_staff_pb_wrong_chat_failed');
+            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มแจ้งเตือนระบบเจ้าหน้าที่เท่านั้นค่ะ', 'checkin_staff_pb_wrong_chat_failed');
             continue;
           }
           // n8n ตอบผลเข้าแชทเอง worker พูดเฉพาะตอน webhook ล่ม
@@ -6236,7 +6236,7 @@ const worker = {
           const staffFlow = act === CHECKIN_CALC_START_ACT || act === CHECKIN_CASH_START_ACT ? 'checkin' : 'checkout';
           const flowLabel = staffCashFlowLabel(staffFlow);
           if (!isCheckinStaffChat(chatId) || !userId || !/^[AB]\d{3,4}$/.test(roomId)) {
-            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มเจ้าหน้าที่เท่านั้นค่ะ', 'checkin_staff_pb_wrong_chat_failed');
+            await replyOrPushText(env, replyToken, chatId, 'ปุ่มนี้ใช้ได้ในกลุ่มแจ้งเตือนระบบเจ้าหน้าที่เท่านั้นค่ะ', 'checkin_staff_pb_wrong_chat_failed');
             continue;
           }
           if (act === CHECKOUT_CHARGE_YES_ACT || act === CHECKOUT_CHARGE_REFUND_ACT) {
@@ -8431,7 +8431,7 @@ const worker = {
                 env,
                 replyToken,
                 chatId,
-                'คำสั่งนี้ใช้ได้ในกลุ่มเจ้าหน้าที่เท่านั้นค่ะ',
+                'คำสั่งนี้ใช้ได้ในกลุ่มแจ้งเตือนระบบเจ้าหน้าที่เท่านั้นค่ะ',
                 'checkin_cash_wrong_chat_failed'
               );
               continue;
