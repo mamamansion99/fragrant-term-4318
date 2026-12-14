@@ -16,7 +16,7 @@ function getStateKey(ev) {
   return `${chat}:${uid}`;
 }
 const SILENT_GROUP_IDS = new Set<string>([
-  // Waiting for the LINE group ID of เจ้าหน้าที่ - Mama Mansion.
+  'C2a433f53f6185c915540363938abde7d', // เจ้าหน้าที่ - Mama Mansion (log only)
 ]);
 
 function isSilentGroupEvent(ev) {
