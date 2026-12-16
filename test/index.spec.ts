@@ -4473,6 +4473,22 @@ describe('การ์ดเช็คอินในกลุ่มเจ้า�
 		}
 	});
 
+	it('shows the expected check-in amount from GAS with and without a date change', async () => {
+		const lines = ['🧮 ยอดที่ควรเก็บ (ค่าห้อง 4,000 + ส่วนกลาง 200)', 'รวม 8,760 บาท (ยังไม่รวมค่าจอดรถ/เช่ากุญแจ)'];
+		const mock = vi.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(Response.json({ ok: true, change: null, lines }))
+			.mockResolvedValueOnce(Response.json({ ok: true, change: { moveIn: '2026-12-05', rentStart: '2026-12-05' }, lines: [...lines, 42] }));
+		const config = { MM_WEBHOOK_URL: 'https://example.com', WORKER_SECRET: 'test' };
+		try {
+			expect(await readCheckinRentNotice(config, 'A206', 'Utest')).toBe(lines.join('\n'));
+			const changed = await readCheckinRentNotice(config, 'A206', 'Utest');
+			expect(changed).toContain('เริ่มคิดค่าเช่า');
+			expect(changed.endsWith(lines.join('\n'))).toBe(true);
+		} finally {
+			mock.mockRestore();
+		}
+	});
+
 	it('omits the notice only for a verified unchanged booking and prompts for a manual check on failure', async () => {
 		const mock = vi.spyOn(globalThis, 'fetch')
 			.mockResolvedValueOnce(Response.json({ ok: true, change: null }))

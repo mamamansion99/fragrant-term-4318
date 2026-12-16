@@ -2286,9 +2286,11 @@ async function readCheckinRentNotice(env, roomId, lineUserId) {
       signal: AbortSignal.timeout(15000)
     });
     if (!res.ok) return manualCheck;
-    const data = await res.json() as { ok?: boolean; change?: { moveIn: string; rentStart: string } | null };
+    const data = await res.json() as { ok?: boolean; change?: { moveIn: string; rentStart: string } | null; lines?: unknown };
     if (data?.ok !== true) return manualCheck;
-    if (data.change === null) return '';
+    // Expected amount (deposit + daily rent, + next month from day 20) computed by GAS.
+    const amount = Array.isArray(data.lines) ? data.lines.filter((l) => typeof l === 'string' && l).slice(0, 8) : [];
+    if (data.change === null) return amount.join('\n');
     const { moveIn, rentStart } = data.change || {};
     if (!isIsoDate(moveIn) || !isIsoDate(rentStart) || rentStart > moveIn) return manualCheck;
     const start = new Date(rentStart + 'T00:00:00Z');
@@ -2299,7 +2301,8 @@ async function readCheckinRentNotice(env, roomId, lineUserId) {
     return [
       '📅 เข้าอยู่ตามนัดใหม่ ' + formatThaiDateFromIso(moveIn),
       '💰 เริ่มคิดค่าเช่า ' + formatThaiDateFromIso(rentStart),
-      'ค่าเช่าเดือนแรกถึง ' + formatThaiDateFromIso(end.toISOString().slice(0, 10)) + ' รวม ' + days + ' วัน'
+      'ค่าเช่าเดือนแรกถึง ' + formatThaiDateFromIso(end.toISOString().slice(0, 10)) + ' รวม ' + days + ' วัน',
+      ...amount
     ].join('\n');
   } catch (err) {
     console.warn('checkin_rent_notice_unavailable', { roomId, error: String(err) });
