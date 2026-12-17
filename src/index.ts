@@ -2286,10 +2286,10 @@ async function readCheckinRentNotice(env, roomId, lineUserId) {
       signal: AbortSignal.timeout(15000)
     });
     if (!res.ok) return manualCheck;
-    const data = await res.json() as { ok?: boolean; change?: { moveIn: string; rentStart: string } | null };
+    const data = await res.json() as { ok?: boolean; change?: { moveIn: string; rentStart: string; changeFee?: number } | null };
     if (data?.ok !== true) return manualCheck;
     if (data.change === null) return '';
-    const { moveIn, rentStart } = data.change || {};
+    const { moveIn, rentStart, changeFee } = data.change || {};
     if (!isIsoDate(moveIn) || !isIsoDate(rentStart) || rentStart > moveIn) return manualCheck;
     const start = new Date(rentStart + 'T00:00:00Z');
     if (start.toISOString().slice(0, 10) !== rentStart ||
@@ -2299,7 +2299,9 @@ async function readCheckinRentNotice(env, roomId, lineUserId) {
     return [
       '📅 เข้าอยู่ตามนัดใหม่ ' + formatThaiDateFromIso(moveIn),
       '💰 เริ่มคิดค่าเช่า ' + formatThaiDateFromIso(rentStart),
-      'ค่าเช่าเดือนแรกถึง ' + formatThaiDateFromIso(end.toISOString().slice(0, 10)) + ' รวม ' + days + ' วัน'
+      'ค่าเช่าเดือนแรกถึง ' + formatThaiDateFromIso(end.toISOString().slice(0, 10)) + ' รวม ' + days + ' วัน',
+      // ลูกค้าเปลี่ยนวันเอง = ค่าเปลี่ยนวัน (กติกา 17 ธ.ค. 69) ใส่เพิ่มในใบคำนวณ
+      ...(Number(changeFee) > 0 ? ['💸 เก็บค่าเปลี่ยนวันเช็คอิน ' + Number(changeFee).toLocaleString('en-US') + ' บาท (ใส่ในใบคำนวณ)'] : [])
     ].join('\n');
   } catch (err) {
     console.warn('checkin_rent_notice_unavailable', { roomId, error: String(err) });

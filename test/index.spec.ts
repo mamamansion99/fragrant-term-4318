@@ -4550,7 +4550,7 @@ describe('signed tenant check-in with a later move-in date', () => {
 		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
 			if (String(input) === gasUrl) {
 				await lookupGate;
-				return Response.json({ ok: true, change: { moveIn: '2026-12-19', rentStart: '2026-12-15' } });
+				return Response.json({ ok: true, change: { moveIn: '2026-12-19', rentStart: '2026-12-15', changeFee: 300 } });
 			}
 			return Response.json({ ok: true });
 		});
@@ -4592,6 +4592,7 @@ describe('signed tenant check-in with a later move-in date', () => {
 			expect(staffText).toContain('เข้าอยู่ตามนัดใหม่ 19 ธ.ค. 2569');
 			expect(staffText).toContain('เริ่มคิดค่าเช่า 15 ธ.ค. 2569');
 			expect(staffText).toContain('31 ธ.ค. 2569 รวม 17 วัน');
+			expect(staffText).toContain('เก็บค่าเปลี่ยนวันเช็คอิน 300 บาท');
 			expect(card.contents.footer.contents.map((button: { action: { data: string } }) => button.action.data)).toEqual([
 				'act=checkin_calc_start&room=B111', 'act=checkin_cash_start&room=B111'
 			]);
