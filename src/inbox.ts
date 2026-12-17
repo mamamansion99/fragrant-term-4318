@@ -81,7 +81,8 @@ const QUESTION_RE = /[?？]|ไหม|มั้ย|มัย|อะไร|ยั
 // image:unclaimed) waits for a person. Videos and files have no such flows.
 export function needsReply(kind, text, handler = '') {
   if (['sticker', 'follow', 'unfollow', 'postback', 'join', 'leave', 'event'].includes(kind)) return false;
-  if (kind === 'image') return !handler || handler === 'image:unclaimed';
+  // AUTO_IMG (a photo sent without pressing a pay button, e.g. a rent slip) never answers either.
+  if (kind === 'image') return !handler || handler === 'image:unclaimed' || handler === 'image:auto_img_gas';
   if (kind !== 'text') return true;
   const t = String(text || '').trim();
   if (!t) return false;

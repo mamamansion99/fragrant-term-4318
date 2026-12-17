@@ -474,6 +474,9 @@ describe('Worker routes', () => {
 			expect(isFloodReliefDocsAsk(text)).toBe(false);
 		}
 		expect(isUrgentRepairText('น้ำท่วมห้องค่ะ')).toBe(true);
+		expect(isUrgentRepairText('อยากสอบถามว่าที่ซอยหอพัก ตอนนี้น้ำท่วมไหมคะ')).toBe(false);
+		expect(isUrgentRepairText('ไฟไหม้ห้องข้าง ๆ')).toBe(true);
+		expect(__testables.detectRepairIntent('อยากสอบถามว่าที่ซอยหอพัก ตอนนี้น้ำท่วมไหมคะ')).toBe(false);
 		const messages = floodReliefDocsMessages();
 		expect(messages.length).toBeLessThanOrEqual(5);
 		expect(messages[0].text).toContain('สัญญาเช่า');
@@ -3257,6 +3260,30 @@ describe('Worker routes', () => {
 		// Leads and people the inbox does not know yet still get the card.
 		expect(await reply('ขอโทษนะคะ ปกติค่าน้ำขั้นต่ำ50บาทใช่มั้ยคะ', lead)).not.toBeNull();
 		expect(await reply('ขอโทษนะคะ ปกติค่าน้ำขั้นต่ำ50บาทใช่มั้ยคะ', 'Uutilunknown000000000000000000001')).not.toBeNull();
+	});
+
+	it('keeps an urgent repair report waiting in the inbox after the bot card, and does not treat a flood question as urgent', async () => {
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true, sentMessages: [] }));
+		const db = (env as any).INBOX_DB;
+		const mk = (u: string, id: string, text: string) => ({ type: 'message', replyToken: 'r-' + id, webhookEventId: 'ev-' + id, timestamp: Date.now(),
+			source: { type: 'user', userId: u }, message: { type: 'text', id: 'm-' + id, text } });
+		const urgentUser = 'Uurgentwait000000000000000000001';
+		const askUser = 'Uurgentask0000000000000000000001';
+		try {
+			const ctx = createExecutionContext();
+			const res = await worker.fetch(await buildSignedLineRequest([mk(urgentUser, 'u1', 'ท่อแตก น้ำท่วมห้องค่ะ'), mk(askUser, 'a1', 'อยากสอบถามว่าที่ซอยหอพัก ตอนนี้น้ำท่วมไหมคะ')]),
+				{ ...env, LINE_CHANNEL_SECRET: 'line-secret', LINE_ACCESS_TOKEN: 'line-token', N8N_CHAT_LOG_URL: 'https://example.com/chat-log' }, ctx);
+			expect(res.status).toBe(200);
+			await waitOnExecutionContext(ctx);
+			const replies = fetchMock.mock.calls.filter(([url]) => String(url).includes('/v2/bot/message/reply'))
+				.map(([, init]) => JSON.parse(String((init as any)?.body || '{}')));
+			expect(replies.filter((b) => b.replyToken === 'r-u1').length).toBe(1);
+			expect(JSON.stringify(replies.filter((b) => b.replyToken === 'r-a1'))).not.toContain('แจ้งเหตุด่วน');
+			const c = await db.prepare('SELECT last_ask_at, last_reply_at FROM contacts WHERE user_id = ?1').bind(urgentUser).first();
+			expect(c.last_ask_at).toBeGreaterThan(c.last_reply_at || 0);
+		} finally {
+			fetchMock.mockRestore();
+		}
 	});
 
 	it('replies to วิธีจอง with the screening form', async () => {

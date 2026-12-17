@@ -210,6 +210,8 @@ describe('what counts as waiting for a reply', () => {
 		expect(needsReply('image', '(image)', 'image:pay_rent')).toBe(false);
 		expect(needsReply('image', '(image)', 'message:image')).toBe(false);
 		expect(needsReply('image', '(image)', 'image:unclaimed')).toBe(true);
+		// AUTO_IMG only says "กำลังตรวจสอบ…" and never answers (A307 slip, 11 Dec).
+		expect(needsReply('image', '(image)', 'image:auto_img_gas')).toBe(true);
 	});
 
 	it('keeps a question waiting when a sticker follows it, and drops chats older than three days', async () => {

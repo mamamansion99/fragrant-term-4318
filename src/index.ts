@@ -14335,7 +14335,10 @@ function logOutboundMessages(kind, to, messages, sent = []) {
   );
   // store.author is set by the inbox when a staff member sends.
   store.ctx.waitUntil(
-    recordInboxOutbound(store.env, payload, store.author || 'bot', messages, sent, store.quotedId).catch((err) => console.error('inbox_outbound_failed', err))
+    // A repair offer/urgent card, or "รับไฟล์แล้ว กำลังตรวจสอบ…" on a photo no flow took (AUTO_IMG never
+    // answers; A307 slip 11 Dec), is not an answer: the chat stays in รอตอบ for staff.
+    recordInboxOutbound(store.env, payload, store.author || 'bot', messages, sent, store.quotedId,
+      { countsAsReply: !(kind === 'reply' && ['repair_offer', 'image:auto_img_gas'].includes(payload.handler)) }).catch((err) => console.error('inbox_outbound_failed', err))
   );
 }
 
@@ -14420,13 +14423,19 @@ const REPAIR_OBJECT_PROBLEM_RE = new RegExp(
 function detectRepairIntent(text) {
   const t = String(text || '').trim();
   if (t.length < 4) return false;
-  return REPAIR_DIRECT_RE.test(t) || REPAIR_OBJECT_PROBLEM_RE.test(t);
+  // "ตอนนี้น้ำท่วมไหม" asks about the street, not a repair; a flood question with nothing else broken is left to staff/AI.
+  const rest = REPAIR_URGENT_QUESTION_RE.test(t) ? t.replace(/น้ำ(ท่วม|ขัง)/g, '') : t;
+  return REPAIR_DIRECT_RE.test(rest) || REPAIR_OBJECT_PROBLEM_RE.test(rest);
 }
 
 const REPAIR_URGENT_RE = /(ไฟดูด|ไฟช็อต|ไฟชอต|ไฟรั่ว|ประกายไฟ|มีควัน|ควันขึ้น|ควันออก|ไฟไหม้|กลิ่นไหม้|ไหม้แล้ว|กลิ่นแก๊ส|แก๊สรั่ว|น้ำท่วม|ติดในลิฟ|ติดลิฟ|ลิฟต์ค้าง|ลิฟท์ค้าง)/i;
 
+// A question ("ตอนนี้น้ำท่วมไหมคะ", 11 Dec B415) is not an emergency report. ไหม้ (burn) is not ไหม.
+const REPAIR_URGENT_QUESTION_RE = /[?？]|ไหม(?!้)|มั้ย|มั๊ย|หรือเปล่า|รึเปล่า|หรือยัง|รึยัง/;
+
 function isUrgentRepairText(text) {
-  return REPAIR_URGENT_RE.test(String(text || ''));
+  const t = String(text || '');
+  return REPAIR_URGENT_RE.test(t) && !REPAIR_URGENT_QUESTION_RE.test(t);
 }
 
 function guessRepairCategory(text) {
@@ -15026,6 +15035,8 @@ async function maybeOfferRepair(env, ev, replyToken, textIn) {
       }
     });
   }
+  // Tagged before the reply so the offer does not count as an answer in the inbox.
+  tagEventLog('repair_offer');
   await replyOrPushMessages(env, replyToken, chatId, messages, 'repair_offer_reply_failed');
   return true;
 }
