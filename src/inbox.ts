@@ -867,6 +867,9 @@ async function ingest(env, request) {
       logId: body.logId || null,
       handler: body.handler || 'ai_reply',
       inReplyTo: body.inReplyTo || '',
+      // An AI holding reply on a hand-off ("รับเรื่องไว้ เจ้าหน้าที่ติดต่อกลับ") is not an
+      // answer: the chat stays in รอตอบ until staff reply (15 Dec B111/B415 nearly missed).
+      countsAsReply: !HANDOFF_HOLDS[String(body.verdict || '')],
       // Apps Script booking pushes send the cards themselves so the inbox can draw them.
       payload: richPayload(parseMessages(body.messages))
     });

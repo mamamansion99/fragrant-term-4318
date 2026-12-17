@@ -131,6 +131,30 @@ describe('inbox drafts and facts', () => {
 		expect(thread.messages.map((m: any) => m.dir)).toEqual(['IN']);
 	});
 
+	it('keeps a chat waiting after an AI holding reply on a HUMAN hand-off, but not after a plain AI answer', async () => {
+		const { handleInboxRequest } = await import('../src/inbox');
+		const token = await issueInboxToken(e, STAFF);
+		const post = (body: any) => {
+			const url = new URL('https://example.com/inbox/api/ingest');
+			return handleInboxRequest(new Request(url, {
+				method: 'POST',
+				headers: { 'x-inbox-secret': 'test-ingest', 'content-type': 'application/json' },
+				body: JSON.stringify(body)
+			}), { ...e, INBOX_INGEST_SECRET: 'test-ingest' }, url, {});
+		};
+		const waitingIds = async () => (await get('/inbox/api/chats?f=waiting', token)).body.chats.map((c: any) => c.u);
+		const H = 'Uinboxhandoff0000000000000000000003';
+		await recordInboxEvent(e, { ...inbound('สนใจทำสัญญาวันนี้เลยครับ', 'handoff-in', new Date(Date.now() - 2000).toISOString()), userId: H });
+		await post({ userId: H, direction: 'OUT', author: 'ai', text: 'รับเรื่องไว้แล้วครับ', timestamp: new Date(Date.now() - 1000).toISOString(),
+			logId: 'ai:handoff-in', inReplyTo: 'handoff-in', handler: 'ai_reply', verdict: 'HUMAN' });
+		expect(await waitingIds()).toContain(H);
+		const A = 'Uinboxanswered000000000000000000004';
+		await recordInboxEvent(e, { ...inbound('เดินทางยังไงครับ', 'answer-in', new Date(Date.now() - 2000).toISOString()), userId: A });
+		await post({ userId: A, direction: 'OUT', author: 'ai', text: 'จากบีทีเอส…', timestamp: new Date(Date.now() - 1000).toISOString(),
+			logId: 'ai:answer-in', inReplyTo: 'answer-in', handler: 'ai_reply', verdict: 'ANSWER' });
+		expect(await waitingIds()).not.toContain(A);
+	});
+
 	it('offers the newest unused AI draft until someone replies, and shows screening facts', async () => {
 		const token = await issueInboxToken(e, STAFF);
 		const now = Date.now();
